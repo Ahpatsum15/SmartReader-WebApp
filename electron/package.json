@@ -1,0 +1,11 @@
+{
+  "name": "smart-reader-desktop-deps",
+  "private": true,
+  "description": "Desktop packaging and runtime dependencies for Smart Reader Electron builds.",
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "wait-on": "^9.5.1"
+  }
+}

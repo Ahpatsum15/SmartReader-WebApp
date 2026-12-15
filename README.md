@@ -11,50 +11,47 @@ Smart Reader is an advanced, cross-platform academic paper reading and research 
 - **Smart RAG & Local Indexing**: Structure-aware BM25 and n-gram retrieval for grounded, citation-backed answers.
 - **Study Cards & Notebooks**: Extract excerpts, build flashcards with spaced repetition, and take research notes.
 
-## Getting Started (Web App)
+## Getting Started (Web App with Bun)
 
 ### Prerequisites
-- **Node.js** `>= 22.13.0` and `npm`
-  - On **Kali Linux / Debian / Ubuntu**, system `apt` packages often ship an older Node version. Use [`nvm`](https://github.com/nvm-sh/nvm) or NodeSource to install Node 22:
+- **Bun** (fast JavaScript runtime & package manager) and **Node.js** `>= 22.13.0` (required for runtime execution).
+  - To install Bun:
     ```bash
-    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
-    source ~/.bashrc
-    nvm install 22
-    nvm use 22
+    curl -fsSL https://bun.sh/install | bash
     ```
 
 1. **Install dependencies**:
    ```bash
-   npm install
+   bun install
    ```
 
 2. **Start the web development server** (runs on `http://localhost:3000`):
    ```bash
-   npm run dev
+   bun run dev
    ```
 
 3. **Build & run the production web server**:
    ```bash
-   npm run build
-   npm start
+   bun run build
+   bun start
    ```
 
 ---
 
-## Building the Desktop App (Step-by-Step)
+## Building the Desktop App (Step-by-Step with Bun)
 
-Smart Reader packages as a native **Electron** desktop application using `electron-builder`. Packaged installers are written to the `release/` directory.
+Smart Reader packages as a native **Electron** desktop application using `electron-builder`. Desktop binaries (`electron` and `electron-builder`) are declared separately in `electron/package.json` so web installs remain compact and are installed automatically into `electron/node_modules` the first time you run any desktop script (or manually via `bun run electron:setup`). Packaged installers are written to the `release/` directory.
 
 > **Optional Python backend extras**: Core PDF viewing, TOC extraction, annotations, RAG search, AI chat, paper verification, flashcards, and notebooks run natively in JavaScript/Electron with zero external binaries. If you also want local SQLite Zotero library inspection or symbolic SymPy equation verification, ensure **Python 3** is installed (plus `pip install pypdf sympy` for SymPy verification).
 
 ### Running Desktop Mode Locally (All OS)
 - **Live development window** (Vite + Electron hot window):
   ```bash
-  npm run electron:dev
+  bun run electron:dev
   ```
 - **Build bundle and launch Electron directly**:
   ```bash
-  npm run electron:start
+  bun run electron:start
   ```
 
 ---
@@ -69,15 +66,14 @@ Generates an **AppImage** (universal portable Linux binary) and a **`.deb`** ins
    ```
    *(On older Debian/Ubuntu releases where `libasound2t64` does not exist, use `libasound2` instead.)*
 
-2. **Verify Node.js >= 22.13.0 and install npm packages**:
+2. **Install dependencies with Bun**:
    ```bash
-   node -v
-   npm install
+   bun install
    ```
 
 3. **Build the Linux desktop installers**:
    ```bash
-   npm run dist:linux
+   bun run dist:linux
    ```
 
 4. **Run or install the built package from `release/`**:
@@ -99,17 +95,17 @@ Generates an **AppImage** (universal portable Linux binary) and a **`.deb`** ins
 Generates an **NSIS installer (`Setup.exe`)** and a **portable `.exe`** in `release/`.
 
 1. **Install prerequisites**:
-   - Install **Node.js 22 LTS** from [nodejs.org](https://nodejs.org/).
+   - Install **Bun** and **Node.js 22 LTS** from [nodejs.org](https://nodejs.org/).
    - *(Optional)* Install **Python 3** from [python.org](https://www.python.org/) (check *"Add Python to PATH"*) for local Zotero SQLite syncing.
 
 2. **Install dependencies** (in PowerShell or Command Prompt):
    ```powershell
-   npm install
+   bun install
    ```
 
 3. **Build the Windows desktop installers**:
    ```powershell
-   npm run dist:win
+   bun run dist:win
    ```
    *(If Windows Defender / symlink permissions cause an archive extraction error during `electron-builder`, run PowerShell as Administrator or enable Windows **Developer Mode**.)*
 
@@ -122,20 +118,20 @@ Generates an **NSIS installer (`Setup.exe`)** and a **portable `.exe`** in `rele
 Generates a **`.dmg`** disk image and **`.zip`** archive in `release/`.
 
 1. **Install prerequisites**:
-   - Install Xcode Command Line Tools and Node.js 22 LTS (e.g., via Homebrew):
+   - Install Xcode Command Line Tools, Bun, and Node.js 22 LTS (e.g., via Homebrew):
      ```bash
      xcode-select --install
-     brew install node@22
+     brew install bun node@22
      ```
 
 2. **Install dependencies**:
    ```bash
-   npm install
+   bun install
    ```
 
 3. **Build the macOS app bundle & `.dmg`**:
    ```bash
-   npm run dist:mac
+   bun run dist:mac
    ```
    *(Note: macOS `.dmg` builds must be run on macOS. Unsigned local builds can be opened via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.)*
 
