@@ -1,4 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { ZoteroMetadata } from './zoteroMetadata';
 
 export interface TocSection {
   level: number;
@@ -66,6 +67,25 @@ export interface PdfAnalysisResult {
     creationDate: string;
     pageCount: number;
     fileSize: number;
+    year?: string;
+    date?: string;
+    publication?: string;
+    volume?: string;
+    issue?: string;
+    pages?: string;
+    publisher?: string;
+    place?: string;
+    url?: string;
+    isbn?: string;
+    issn?: string;
+    itemType?: string;
+    citeKey?: string;
+    tags?: string[];
+    collections?: string[];
+    zoteroKey?: string;
+    zoteroNotes?: string[];
+    rawBibtex?: string;
+    fromZotero?: boolean;
     verification?: {
       source: string;
       doi: string;
@@ -763,11 +783,58 @@ export function extractMathFromPages(pages: ExtractedPageLayout[]): MathAnalysis
   };
 }
 
+export function applyZoteroMetadata(
+  analysis: PdfAnalysisResult,
+  zoteroMetadata?: ZoteroMetadata | null
+): PdfAnalysisResult {
+  if (!zoteroMetadata) return analysis;
+  const zTitle = (zoteroMetadata.title || '').trim();
+  const zAuthors = (zoteroMetadata.authors || '').trim();
+  const zDoi = (zoteroMetadata.doi || '').trim();
+  const zAbstract = (zoteroMetadata.abstract || '').trim();
+  const zTags = zoteroMetadata.tags?.filter(Boolean) || [];
+
+  return {
+    ...analysis,
+    abstract: zAbstract || analysis.abstract,
+    metadata: {
+      ...analysis.metadata,
+      title: zTitle || analysis.metadata.title,
+      titleSource: zTitle ? 'Zotero' : analysis.metadata.titleSource,
+      titleConfidence: zTitle ? 'high' : analysis.metadata.titleConfidence,
+      authors: zAuthors || analysis.metadata.authors,
+      doi: zDoi || analysis.metadata.doi,
+      keywords: zTags.length > 0 ? zTags.join(', ') : analysis.metadata.keywords,
+      creationDate: zoteroMetadata.year || zoteroMetadata.date || analysis.metadata.creationDate,
+      year: zoteroMetadata.year || analysis.metadata.year,
+      date: zoteroMetadata.date || analysis.metadata.date,
+      publication: zoteroMetadata.publication || analysis.metadata.publication,
+      volume: zoteroMetadata.volume || analysis.metadata.volume,
+      issue: zoteroMetadata.issue || analysis.metadata.issue,
+      pages: zoteroMetadata.pages || analysis.metadata.pages,
+      publisher: zoteroMetadata.publisher || analysis.metadata.publisher,
+      place: zoteroMetadata.place || analysis.metadata.place,
+      url: zoteroMetadata.url || analysis.metadata.url,
+      isbn: zoteroMetadata.isbn || analysis.metadata.isbn,
+      issn: zoteroMetadata.issn || analysis.metadata.issn,
+      itemType: zoteroMetadata.itemType || analysis.metadata.itemType,
+      citeKey: zoteroMetadata.citeKey || analysis.metadata.citeKey,
+      tags: zTags.length > 0 ? zTags : analysis.metadata.tags,
+      collections: zoteroMetadata.collections?.length ? zoteroMetadata.collections : analysis.metadata.collections,
+      zoteroKey: zoteroMetadata.key || analysis.metadata.zoteroKey,
+      zoteroNotes: zoteroMetadata.notes?.length ? zoteroMetadata.notes : analysis.metadata.zoteroNotes,
+      rawBibtex: zoteroMetadata.rawBibtex || analysis.metadata.rawBibtex,
+      fromZotero: true
+    }
+  };
+}
+
 export async function analyzePdfDocument(
   pdfDoc: PDFDocumentProxy,
   fileName: string,
   fileSize = 0,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  zoteroMetadata?: ZoteroMetadata | null
 ): Promise<{ analysis: PdfAnalysisResult; pages: ExtractedPageLayout[] }> {
   const pageCount = pdfDoc.numPages;
   let metaInfo: Record<string, any> = {};
@@ -791,20 +858,34 @@ export async function analyzePdfDocument(
   }
 
   const page1 = pages[0] || { page: 1, width: 612, height: 792, lines: [], orderedText: '' };
-  const titleMeta = extractTitleAndMetaFromPage1(
-    page1,
-    String(metaInfo.Title || ''),
-    String(metaInfo.Author || ''),
-    fileName
-  );
+  const hasZoteroCore = Boolean(zoteroMetadata?.title?.trim());
+  const titleMeta = hasZoteroCore
+    ? {
+        title: zoteroMetadata!.title.trim(),
+        titleSource: 'Zotero',
+        titleConfidence: 'high' as const,
+        authors: (zoteroMetadata!.authors || '').trim(),
+        abstract:
+          (zoteroMetadata!.abstract || '').trim() ||
+          extractTitleAndMetaFromPage1(page1, '', '', fileName).abstract
+      }
+    : extractTitleAndMetaFromPage1(
+        page1,
+        String(metaInfo.Title || ''),
+        String(metaInfo.Author || ''),
+        fileName
+      );
 
-  // Extract DOI from first 3 pages or metadata
-  const firstPagesText = pages
-    .slice(0, 3)
-    .map((p) => p.orderedText)
-    .join('\n');
-  const doiMatch = firstPagesText.match(/(?:https?:\/\/(?:dx\.)?doi\.org\/|\bdoi\s*:\s*)?(10\.\d{4,9}\/[^\s<>"{}|\\^`]+)/i);
-  const doi = doiMatch ? doiMatch[1].replace(/[.,;:)]+$/, '') : String(metaInfo.DOI || metaInfo.doi || '').trim();
+  // Use Zotero DOI directly when available; otherwise extract from PDF
+  let doi = (zoteroMetadata?.doi || '').trim();
+  if (!doi) {
+    const firstPagesText = pages
+      .slice(0, 3)
+      .map((p) => p.orderedText)
+      .join('\n');
+    const doiMatch = firstPagesText.match(/(?:https?:\/\/(?:dx\.)?doi\.org\/|\bdoi\s*:\s*)?(10\.\d{4,9}\/[^\s<>"{}|\\^`]+)/i);
+    doi = doiMatch ? doiMatch[1].replace(/[.,;:)]+$/, '') : String(metaInfo.DOI || metaInfo.doi || '').trim();
+  }
 
   // Extract TOC: combine outline + heuristic fallback so broken/minimal outlines don't hide sections
   const outlineToc = await resolvePdfJsOutline(pdfDoc);
@@ -835,33 +916,35 @@ export async function analyzePdfDocument(
   }
   const isScanned = sampleLimit > 0 && (scannedSamplePages.length >= Math.max(1, Math.floor(sampleLimit / 2)) || totalChars < 50);
 
+  const baseAnalysis: PdfAnalysisResult = {
+    ok: true,
+    metadata: {
+      title: titleMeta.title,
+      titleSource: titleMeta.titleSource,
+      titleConfidence: titleMeta.titleConfidence,
+      authors: titleMeta.authors,
+      doi,
+      subject: String(metaInfo.Subject || '').trim(),
+      keywords: String(metaInfo.Keywords || '').trim(),
+      creator: String(metaInfo.Creator || '').trim(),
+      producer: String(metaInfo.Producer || '').trim(),
+      creationDate: String(metaInfo.CreationDate || '').trim(),
+      pageCount,
+      fileSize
+    },
+    abstract: titleMeta.abstract,
+    toc,
+    sections,
+    references,
+    mathData,
+    isScanned,
+    scannedSamplePages,
+    ocrAvailable: false
+  };
+
   return {
     pages,
-    analysis: {
-      ok: true,
-      metadata: {
-        title: titleMeta.title,
-        titleSource: titleMeta.titleSource,
-        titleConfidence: titleMeta.titleConfidence,
-        authors: titleMeta.authors,
-        doi,
-        subject: String(metaInfo.Subject || '').trim(),
-        keywords: String(metaInfo.Keywords || '').trim(),
-        creator: String(metaInfo.Creator || '').trim(),
-        producer: String(metaInfo.Producer || '').trim(),
-        creationDate: String(metaInfo.CreationDate || '').trim(),
-        pageCount,
-        fileSize
-      },
-      abstract: titleMeta.abstract,
-      toc,
-      sections,
-      references,
-      mathData,
-      isScanned,
-      scannedSamplePages,
-      ocrAvailable: false
-    }
+    analysis: zoteroMetadata ? applyZoteroMetadata(baseAnalysis, zoteroMetadata) : baseAnalysis
   };
 }
 

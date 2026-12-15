@@ -47,6 +47,14 @@ import {
 } from './utils/pdfAnalyzer';
 import { buildPaperRagIndex, queryPaperRag, type PaperRagIndex } from './utils/ragEngine';
 import { deletePdfBytesFromDb, loadPdfBytesFromDb, savePdfBytesToDb } from './utils/pdfStorage';
+import {
+  matchExportedFolderFiles,
+  parseBibtexEntries,
+  parseCslJsonEntries,
+  sanitizeZoteroMetadata,
+  type ZoteroLibraryItem,
+  type ZoteroMetadata
+} from './utils/zoteroMetadata';
 import modesData from '../shared/explanationModes.json';
 
 const logFailure = (area: string, error: unknown) =>
@@ -170,22 +178,61 @@ export default function App() {
 
   const addDocsToLibrary = useCallback((docs: any[]) => {
     setOpenDocs((prev) => {
-      const existing = new Set(prev.map((d) => d.filePath));
-      const added = docs.filter((d) => d.filePath && !existing.has(d.filePath));
-      return [...prev, ...added];
+      const byPath = new Map(prev.map((d) => [d.filePath, d]));
+      const next = [...prev];
+      for (const incoming of docs) {
+        if (!incoming?.filePath) continue;
+        const existing = byPath.get(incoming.filePath);
+        if (existing) {
+          const idx = next.findIndex((d) => d.filePath === incoming.filePath);
+          if (idx !== -1) {
+            const mergedZotero = incoming.zoteroMetadata || existing.zoteroMetadata;
+            next[idx] = {
+              ...existing,
+              ...incoming,
+              title: incoming.zoteroMetadata?.title || incoming.title || existing.title,
+              ...(mergedZotero ? { zoteroMetadata: mergedZotero } : {}),
+              ...(incoming.zoteroCollection || existing.zoteroCollection
+                ? { zoteroCollection: incoming.zoteroCollection || existing.zoteroCollection }
+                : {})
+            };
+            byPath.set(incoming.filePath, next[idx]);
+          }
+        } else {
+          next.push(incoming);
+          byPath.set(incoming.filePath, incoming);
+        }
+      }
+      return next;
     });
   }, []);
 
   const loadDocumentState = useCallback(
-    async (targetPath: string, knownName: string, bytes: Uint8Array | null, knownSize = 0) => {
+    async (
+      targetPath: string,
+      knownName: string,
+      bytes: Uint8Array | null,
+      knownSize = 0,
+      zoteroMetadataOverride?: ZoteroMetadata | null,
+      zoteroCollection?: string
+    ) => {
       const requestId = ++documentRequestRef.current;
       const existingDoc = openDocsRef.current.find((doc) => doc.filePath === targetPath);
-      const displayName = knownName || getBaseName(targetPath);
+      const effectiveZotero = zoteroMetadataOverride || existingDoc?.zoteroMetadata || null;
+      const displayName = effectiveZotero?.title || knownName || getBaseName(targetPath);
 
-      addDocsToLibrary([{ filePath: targetPath, fileName: displayName }]);
+      addDocsToLibrary([
+        {
+          filePath: targetPath,
+          fileName: knownName || getBaseName(targetPath),
+          ...(effectiveZotero?.title ? { title: effectiveZotero.title } : {}),
+          ...(effectiveZotero ? { zoteroMetadata: effectiveZotero } : {}),
+          ...(zoteroCollection ? { zoteroCollection } : {})
+        }
+      ]);
       setFilePath(targetPath);
       setPdfBytes(bytes);
-      setFileName(displayName);
+      setFileName(knownName || getBaseName(targetPath));
       setFileSize(knownSize || bytes?.byteLength || 0);
       const startPage = existingDoc?.lastPage || 1;
       setCurrentPage(startPage);
@@ -194,7 +241,54 @@ export default function App() {
       setActiveSelection(null);
       setMessages([]);
       setSearchResults([]);
-      setAnalysis(null);
+      setAnalysis(
+        effectiveZotero
+          ? {
+              ok: true,
+              metadata: {
+                title: effectiveZotero.title || displayName,
+                titleSource: 'Zotero',
+                titleConfidence: 'high',
+                authors: effectiveZotero.authors || '',
+                doi: effectiveZotero.doi || '',
+                subject: '',
+                keywords: (effectiveZotero.tags || []).join(', '),
+                creator: '',
+                producer: '',
+                creationDate: effectiveZotero.year || effectiveZotero.date || '',
+                pageCount: 0,
+                fileSize: knownSize || bytes?.byteLength || 0,
+                year: effectiveZotero.year,
+                date: effectiveZotero.date,
+                publication: effectiveZotero.publication,
+                volume: effectiveZotero.volume,
+                issue: effectiveZotero.issue,
+                pages: effectiveZotero.pages,
+                publisher: effectiveZotero.publisher,
+                place: effectiveZotero.place,
+                url: effectiveZotero.url,
+                isbn: effectiveZotero.isbn,
+                issn: effectiveZotero.issn,
+                itemType: effectiveZotero.itemType,
+                citeKey: effectiveZotero.citeKey,
+                tags: effectiveZotero.tags,
+                collections: effectiveZotero.collections,
+                zoteroKey: effectiveZotero.key,
+                zoteroNotes: effectiveZotero.notes,
+                rawBibtex: effectiveZotero.rawBibtex,
+                fromZotero: true
+              },
+              abstract: effectiveZotero.abstract || '',
+              toc: [],
+              sections: [],
+              references: [],
+              mathData: { ok: true, equations: [], theorems: [], symbolDictionary: [] },
+              isScanned: false,
+              scannedSamplePages: [],
+              ocrAvailable: false
+            }
+          : null
+      );
       setNumPages(0);
       extractedPagesRef.current = [];
       ragIndexRef.current = null;
@@ -248,17 +342,40 @@ export default function App() {
   );
 
   const loadDocumentByPath = useCallback(
-    async (targetPath: string, knownName?: string) => {
+    async (
+      targetPath: string,
+      knownName?: string,
+      zoteroMetadataOverride?: ZoteroMetadata | null,
+      zoteroCollection?: string
+    ) => {
+      const existingDoc = openDocsRef.current.find((doc) => doc.filePath === targetPath);
+      const effectiveZotero = zoteroMetadataOverride || existingDoc?.zoteroMetadata || null;
+      const effectiveCollection = zoteroCollection || existingDoc?.zoteroCollection;
+
       const cached = docBytesCacheRef.current.get(targetPath);
       if (cached) {
-        await loadDocumentState(targetPath, knownName || cached.fileName, cached.bytes, cached.fileSize);
+        await loadDocumentState(
+          targetPath,
+          knownName || cached.fileName,
+          cached.bytes,
+          cached.fileSize,
+          effectiveZotero,
+          effectiveCollection
+        );
         return;
       }
       if (targetPath.startsWith('web://') && targetPath !== 'web://sample-paper') {
         const stored = await loadPdfBytesFromDb(targetPath);
         if (stored) {
           docBytesCacheRef.current.set(targetPath, stored);
-          await loadDocumentState(targetPath, knownName || stored.fileName, stored.bytes, stored.fileSize);
+          await loadDocumentState(
+            targetPath,
+            knownName || stored.fileName,
+            stored.bytes,
+            stored.fileSize,
+            effectiveZotero,
+            effectiveCollection
+          );
           return;
         }
       }
@@ -281,7 +398,14 @@ export default function App() {
         return;
       }
       if ((window as any).smartReader?.openPdfHandle && !targetPath.startsWith('web://')) {
-        await loadDocumentState(targetPath, knownName || getBaseName(targetPath), null, 0);
+        await loadDocumentState(
+          targetPath,
+          knownName || getBaseName(targetPath),
+          null,
+          0,
+          effectiveZotero,
+          effectiveCollection
+        );
       } else {
         showToast('Re-open this PDF file from your computer to view it in this browser tab.');
       }
@@ -298,7 +422,16 @@ export default function App() {
       setRagStatus({ state: 'indexing', chunkCount: 0 });
 
       try {
-        const { analysis: parsed, pages } = await analyzePdfDocument(doc, fileName, fileSize);
+        const activeDocEntry = openDocsRef.current.find((d) => d.filePath === filePath);
+        const zoteroMeta: ZoteroMetadata | null = activeDocEntry?.zoteroMetadata || null;
+
+        const { analysis: parsed, pages } = await analyzePdfDocument(
+          doc,
+          fileName,
+          fileSize,
+          undefined,
+          zoteroMeta
+        );
         if (requestId !== documentRequestRef.current) return;
 
         extractedPagesRef.current = pages;
@@ -322,8 +455,13 @@ export default function App() {
           setRagStatus({ state: 'disabled', chunkCount: 0 });
         }
 
-        // Optional Crossref DOI verification when cloud requests allowed
-        if (parsed.metadata.doi && config?.privacy?.processingMode !== 'local-only' && config?.privacy?.allowCloudRequests !== false) {
+        // Optional Crossref DOI verification when cloud requests allowed (skip if metadata already came from Zotero)
+        if (
+          !parsed.metadata.fromZotero &&
+          parsed.metadata.doi &&
+          config?.privacy?.processingMode !== 'local-only' &&
+          config?.privacy?.allowCloudRequests !== false
+        ) {
           const verification = await bridge.verifyDoi(parsed.metadata.doi);
           if (verification && requestId === documentRequestRef.current) {
             setAnalysis((prev) =>
@@ -463,19 +601,72 @@ export default function App() {
 
   const openBrowserFiles = useCallback(
     async (fileList: FileList | File[]) => {
-      const pdfs = Array.from(fileList).filter((f) => f.name.toLowerCase().endsWith('.pdf'));
+      const allFiles = Array.from(fileList);
+      const pdfs = allFiles.filter((f) => f.name.toLowerCase().endsWith('.pdf'));
       if (pdfs.length === 0) {
         showToast('No PDF files selected');
         return;
       }
+
+      // Auto-detect Zotero export metadata files (.bib / .json) when a folder is selected
+      const metaFiles = allFiles.filter((f) => /\.(bib|bibtex|json)$/i.test(f.name));
+      const zoteroByFile = new Map<File, ZoteroMetadata>();
+      let detectedFolderName = '';
+      if (metaFiles.length > 0) {
+        const parsedEntries = [];
+        for (const mf of metaFiles) {
+          try {
+            const txt = await mf.text();
+            if (/\.json$/i.test(mf.name)) {
+              parsedEntries.push(...parseCslJsonEntries(txt));
+            } else {
+              parsedEntries.push(...parseBibtexEntries(txt));
+            }
+          } catch {}
+        }
+        if (parsedEntries.length > 0) {
+          const rel = String((allFiles[0] as any)?.webkitRelativePath || '');
+          detectedFolderName = rel.includes('/') ? rel.split('/')[0] : 'Zotero Folder';
+          const matched = matchExportedFolderFiles(allFiles, parsedEntries, detectedFolderName);
+          for (const item of matched) {
+            if (item.pdfFile && item.source === 'zotero-export' && (item.authors || item.doi || item.publication || item.rawBibtex)) {
+              const clean = sanitizeZoteroMetadata(item);
+              if (clean) zoteroByFile.set(item.pdfFile, clean);
+            }
+          }
+        }
+      }
+
       const docsToAdd: any[] = [];
-      let firstDoc: { path: string; name: string; bytes: Uint8Array; size: number } | null = null;
+      let firstDoc: {
+        path: string;
+        name: string;
+        bytes: Uint8Array;
+        size: number;
+        zoteroMetadata?: ZoteroMetadata;
+      } | null = null;
 
       for (const file of pdfs) {
+        const zMeta = zoteroByFile.get(file);
         const nativePath = (file as any).path;
         if (nativePath && (window as any).smartReader) {
-          docsToAdd.push({ filePath: nativePath, fileName: file.name, fileSize: file.size });
-          if (!firstDoc) firstDoc = { path: nativePath, name: file.name, bytes: new Uint8Array(), size: file.size };
+          docsToAdd.push({
+            filePath: nativePath,
+            fileName: file.name,
+            fileSize: file.size,
+            ...(zMeta?.title ? { title: zMeta.title } : {}),
+            ...(zMeta ? { zoteroMetadata: zMeta } : {}),
+            ...(detectedFolderName && zMeta ? { zoteroCollection: detectedFolderName } : {})
+          });
+          if (!firstDoc) {
+            firstDoc = {
+              path: nativePath,
+              name: file.name,
+              bytes: new Uint8Array(),
+              size: file.size,
+              zoteroMetadata: zMeta
+            };
+          }
         } else {
           const buf = new Uint8Array(await file.arrayBuffer());
           if (buf.byteLength === 0) {
@@ -485,26 +676,247 @@ export default function App() {
           const virtualPath = `web://${file.name}::${file.size}`;
           docBytesCacheRef.current.set(virtualPath, { bytes: buf, fileName: file.name, fileSize: file.size });
           savePdfBytesToDb(virtualPath, file.name, file.size, buf);
-          docsToAdd.push({ filePath: virtualPath, fileName: file.name, fileSize: file.size });
-          if (!firstDoc) firstDoc = { path: virtualPath, name: file.name, bytes: buf, size: file.size };
+          docsToAdd.push({
+            filePath: virtualPath,
+            fileName: file.name,
+            fileSize: file.size,
+            ...(zMeta?.title ? { title: zMeta.title } : {}),
+            ...(zMeta ? { zoteroMetadata: zMeta } : {}),
+            ...(detectedFolderName && zMeta ? { zoteroCollection: detectedFolderName } : {})
+          });
+          if (!firstDoc) {
+            firstDoc = {
+              path: virtualPath,
+              name: file.name,
+              bytes: buf,
+              size: file.size,
+              zoteroMetadata: zMeta
+            };
+          }
         }
       }
 
       addDocsToLibrary(docsToAdd);
       if (firstDoc) {
         if (firstDoc.bytes.byteLength > 0) {
-          await loadDocumentState(firstDoc.path, firstDoc.name, firstDoc.bytes, firstDoc.size);
+          await loadDocumentState(
+            firstDoc.path,
+            firstDoc.name,
+            firstDoc.bytes,
+            firstDoc.size,
+            firstDoc.zoteroMetadata,
+            detectedFolderName && firstDoc.zoteroMetadata ? detectedFolderName : undefined
+          );
         } else {
-          await loadDocumentByPath(firstDoc.path, firstDoc.name);
+          await loadDocumentByPath(
+            firstDoc.path,
+            firstDoc.name,
+            firstDoc.zoteroMetadata,
+            detectedFolderName && firstDoc.zoteroMetadata ? detectedFolderName : undefined
+          );
         }
       }
       if (docsToAdd.length > 1) {
         setShowLeftSidebar(true);
         setLeftTab('files');
-        showToast(`Loaded ${docsToAdd.length} PDFs`);
+        const withZoteroCount = zoteroByFile.size;
+        showToast(
+          withZoteroCount > 0
+            ? `Loaded ${docsToAdd.length} PDFs (${withZoteroCount} with Zotero metadata)`
+            : `Loaded ${docsToAdd.length} PDFs`
+        );
       }
     },
     [addDocsToLibrary, loadDocumentByPath, loadDocumentState, showToast]
+  );
+
+  const importZoteroItems = useCallback(
+    async (
+      items: ZoteroLibraryItem[],
+      options?: {
+        collectionName?: string;
+        webCredentials?: { userId: string; apiKey: string };
+        onProgress?: (done: number, total: number, currentTitle: string) => void;
+      }
+    ) => {
+      const importable = items.filter((it) => Boolean(it.pdfPath || it.pdfFile || it.pdfAttachmentKey));
+      if (importable.length === 0) {
+        showToast('No PDF attachments found to import in this selection.');
+        return 0;
+      }
+
+      const docsToAdd: any[] = [];
+      let firstOpen: {
+        path: string;
+        fileName: string;
+        bytes: Uint8Array | null;
+        size: number;
+        zoteroMetadata: ZoteroMetadata;
+        collectionName?: string;
+      } | null = null;
+
+      let failedDownloads = 0;
+
+      for (let i = 0; i < importable.length; i++) {
+        const item = importable[i];
+        options?.onProgress?.(i, importable.length, item.title || item.pdfFileName || 'paper');
+        const zMeta = sanitizeZoteroMetadata({
+          ...item,
+          collections:
+            item.collections && item.collections.length > 0
+              ? item.collections
+              : options?.collectionName
+              ? [options.collectionName]
+              : undefined
+        });
+        if (!zMeta) continue;
+
+        const folderLabel = options?.collectionName || zMeta.collections?.[0];
+        let resolvedPath: string | null = item.pdfPath || null;
+        let resolvedBytes: Uint8Array | null = null;
+        let resolvedFileName = item.pdfFileName || (resolvedPath ? getBaseName(resolvedPath) : `${item.key}.pdf`);
+        let resolvedSize = 0;
+
+        try {
+          if (item.pdfFile) {
+            const nativePath = (item.pdfFile as any).path;
+            if (nativePath && (window as any).smartReader?.openPdfHandle) {
+              resolvedPath = nativePath;
+              resolvedFileName = item.pdfFile.name;
+              resolvedSize = item.pdfFile.size;
+            } else {
+              const buf = new Uint8Array(await item.pdfFile.arrayBuffer());
+              if (buf.byteLength === 0) continue;
+              resolvedBytes = buf;
+              resolvedSize = buf.byteLength;
+              resolvedFileName = item.pdfFile.name;
+              resolvedPath = `web://zotero-${item.key}::${item.pdfFile.name}::${buf.byteLength}`;
+              docBytesCacheRef.current.set(resolvedPath, {
+                bytes: buf,
+                fileName: resolvedFileName,
+                fileSize: buf.byteLength
+              });
+              savePdfBytesToDb(resolvedPath, resolvedFileName, buf.byteLength, buf);
+            }
+          } else if (!resolvedPath && item.pdfAttachmentKey) {
+            const el = (window as any).smartReader;
+            const userId = options?.webCredentials?.userId || config?.zotero?.userId || '';
+            const apiKey = options?.webCredentials?.apiKey || config?.zotero?.apiKey || '';
+            if (el?.downloadZoteroWebPdf) {
+              const dl = await el.downloadZoteroWebPdf({
+                userId,
+                apiKey,
+                attachmentKey: item.pdfAttachmentKey,
+                fileName: resolvedFileName
+              });
+              if (dl?.pdfPath) {
+                resolvedPath = dl.pdfPath;
+                resolvedFileName = dl.fileName || resolvedFileName;
+                resolvedSize = dl.fileSize || 0;
+              }
+            } else {
+              const resp = await fetch('/api/zotero/web/file', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  userId,
+                  apiKey,
+                  attachmentKey: item.pdfAttachmentKey
+                })
+              });
+              if (!resp.ok) {
+                failedDownloads += 1;
+                continue;
+              }
+              const buf = new Uint8Array(await resp.arrayBuffer());
+              if (buf.byteLength === 0) {
+                failedDownloads += 1;
+                continue;
+              }
+              resolvedBytes = buf;
+              resolvedSize = buf.byteLength;
+              resolvedPath = `web://zotero-${item.key}::${resolvedFileName}::${buf.byteLength}`;
+              docBytesCacheRef.current.set(resolvedPath, {
+                bytes: buf,
+                fileName: resolvedFileName,
+                fileSize: buf.byteLength
+              });
+              savePdfBytesToDb(resolvedPath, resolvedFileName, buf.byteLength, buf);
+            }
+          }
+        } catch {
+          failedDownloads += 1;
+          continue;
+        }
+
+        if (!resolvedPath) continue;
+
+        docsToAdd.push({
+          filePath: resolvedPath,
+          fileName: resolvedFileName,
+          fileSize: resolvedSize,
+          title: zMeta.title,
+          zoteroMetadata: zMeta,
+          ...(folderLabel ? { zoteroCollection: folderLabel } : {})
+        });
+
+        if (!firstOpen) {
+          firstOpen = {
+            path: resolvedPath,
+            fileName: resolvedFileName,
+            bytes: resolvedBytes,
+            size: resolvedSize,
+            zoteroMetadata: zMeta,
+            collectionName: folderLabel
+          };
+        }
+      }
+
+      options?.onProgress?.(importable.length, importable.length, 'Done');
+
+      if (docsToAdd.length === 0) {
+        showToast(
+          failedDownloads > 0
+            ? 'Could not download Zotero PDFs. Ensure PDF file syncing is enabled in Zotero or use Local Zotero / Export Folder.'
+            : 'No readable PDFs were imported.'
+        );
+        return 0;
+      }
+
+      addDocsToLibrary(docsToAdd);
+      if (firstOpen) {
+        if (firstOpen.bytes && firstOpen.bytes.byteLength > 0) {
+          await loadDocumentState(
+            firstOpen.path,
+            firstOpen.fileName,
+            firstOpen.bytes,
+            firstOpen.size,
+            firstOpen.zoteroMetadata,
+            firstOpen.collectionName
+          );
+        } else {
+          await loadDocumentByPath(
+            firstOpen.path,
+            firstOpen.fileName,
+            firstOpen.zoteroMetadata,
+            firstOpen.collectionName
+          );
+        }
+      }
+
+      setShowLeftSidebar(true);
+      if (docsToAdd.length > 1) {
+        setLeftTab('files');
+        const folderMsg = options?.collectionName ? ` from "${options.collectionName}"` : '';
+        const failSuffix = failedDownloads > 0 ? ` (${failedDownloads} unavailable)` : '';
+        showToast(`Imported ${docsToAdd.length} papers${folderMsg} with Zotero metadata${failSuffix}`);
+      } else {
+        setLeftTab('info');
+        showToast(`Imported from Zotero: ${docsToAdd[0].title}`);
+      }
+      return docsToAdd.length;
+    },
+    [addDocsToLibrary, config?.zotero?.apiKey, config?.zotero?.userId, loadDocumentByPath, loadDocumentState, showToast]
   );
 
   const handleOpenFileDialog = useCallback(async () => {
@@ -1254,9 +1666,10 @@ export default function App() {
             onTabChange={setLeftTab}
             openDocs={openDocs}
             activeFilePath={filePath}
-            onSelectDoc={(doc) => loadDocumentByPath(doc.filePath, doc.fileName)}
+            onSelectDoc={(doc) => loadDocumentByPath(doc.filePath, doc.fileName, doc.zoteroMetadata, doc.zoteroCollection)}
             onRemoveDoc={closeDocumentTab}
             onOpenFolderDialog={handleOpenFolderDialog}
+            onOpenZotero={() => setShowZotero(true)}
             analysis={analysis}
             isAnalyzing={isAnalyzing}
             onUpdateTitle={handleUpdateTitle}
@@ -1507,12 +1920,13 @@ export default function App() {
           config={config}
           openedPaths={new Set(openDocs.map((d) => d.filePath))}
           onSaveZoteroConfig={(zCfg) => handleSaveSettings({ zotero: zCfg })}
-          onImportPdf={(item) => {
-            if (item.pdfPath) {
-              loadDocumentByPath(item.pdfPath, item.title);
-              setShowZotero(false);
-              showToast(`Imported from Zotero: ${item.title}`);
-            }
+          onImportPdf={async (item, webCredentials) => {
+            const count = await importZoteroItems([item], { webCredentials });
+            if (count > 0) setShowZotero(false);
+          }}
+          onImportFolder={async (items, collectionName, webCredentials, onProgress) => {
+            const count = await importZoteroItems(items, { collectionName, webCredentials, onProgress });
+            if (count > 0) setShowZotero(false);
           }}
           onClose={() => setShowZotero(false)}
         />

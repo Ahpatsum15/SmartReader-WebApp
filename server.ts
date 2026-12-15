@@ -237,42 +237,197 @@ async function startServer() {
     return res.json(verifyEquationLocally(expr, substitutions));
   });
 
+  const SAFE_ZOTERO_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+  const stripHtmlToText = (html: string): string =>
+    String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/p>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+
+  const fetchZoteroPaginated = async (baseUrl: string, headers: Record<string, string>, maxItems = 400) => {
+    const all: any[] = [];
+    const pageSize = 100;
+    let start = 0;
+    while (all.length < maxItems) {
+      const sep = baseUrl.includes('?') ? '&' : '?';
+      const url = `${baseUrl}${sep}limit=${pageSize}&start=${start}&format=json`;
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        const err: any = new Error(`Zotero Web API error (${response.status})`);
+        err.status = response.status;
+        throw err;
+      }
+      const batch = (await response.json()) as any[];
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      all.push(...batch);
+      if (batch.length < pageSize) break;
+      start += pageSize;
+    }
+    return all.slice(0, maxItems);
+  };
+
   app.post('/api/zotero/web', async (req, res) => {
-    const { userId, apiKey, limit = 50 } = req.body || {};
-    if (!userId || !apiKey) {
+    const { userId, apiKey, limit = 400 } = req.body || {};
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanUserId || !apiKey) {
       return res.status(400).json({ ok: false, error: 'Zotero User ID and API Key are required.' });
     }
+    if (!SAFE_ZOTERO_ID_RE.test(cleanUserId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid Zotero User ID format.' });
+    }
     try {
-      const url = `https://api.zotero.org/users/${encodeURIComponent(userId)}/items/top?limit=${Number(limit) || 50}&format=json`;
-      const response = await fetch(url, {
-        headers: { 'Zotero-API-Key': String(apiKey), 'Zotero-API-Version': '3' }
+      const headers = { 'Zotero-API-Key': String(apiKey), 'Zotero-API-Version': '3' };
+      const baseApi = `https://api.zotero.org/users/${encodeURIComponent(cleanUserId)}`;
+      const [rawCollections, rawAllItems] = await Promise.all([
+        fetchZoteroPaginated(`${baseApi}/collections`, headers, 300),
+        fetchZoteroPaginated(`${baseApi}/items`, headers, Math.min(Number(limit) || 400, 800))
+      ]);
+
+      const collections = rawCollections.map((c: any) => {
+        const d = c.data || {};
+        return {
+          id: d.key,
+          key: d.key,
+          name: d.name || 'Untitled Collection',
+          parentId: d.parentCollection || null,
+          parentKey: d.parentCollection || null
+        };
       });
-      if (!response.ok) {
-        return res.status(response.status).json({ ok: false, error: `Zotero Web API error (${response.status})` });
+      const colKeyToName = new Map(collections.map((c) => [c.key, c.name]));
+
+      const pdfAttachmentByParent = new Map<string, { attachmentKey: string; fileName: string }>();
+      const notesByParent = new Map<string, string[]>();
+      const topLevelRaw: any[] = [];
+
+      for (const it of rawAllItems) {
+        const d = it.data || {};
+        if (d.itemType === 'attachment') {
+          const ct = String(d.contentType || '').toLowerCase();
+          const fname = String(d.filename || d.title || '');
+          if (d.parentItem && (ct === 'application/pdf' || fname.toLowerCase().endsWith('.pdf'))) {
+            if (!pdfAttachmentByParent.has(d.parentItem)) {
+              pdfAttachmentByParent.set(d.parentItem, {
+                attachmentKey: d.key,
+                fileName: fname.toLowerCase().endsWith('.pdf') ? fname : `${fname || d.key}.pdf`
+              });
+            }
+          }
+        } else if (d.itemType === 'note') {
+          if (d.parentItem && d.note) {
+            const plain = stripHtmlToText(d.note);
+            if (plain) {
+              const list = notesByParent.get(d.parentItem) || [];
+              list.push(plain.slice(0, 2000));
+              notesByParent.set(d.parentItem, list);
+            }
+          }
+        } else if (d.itemType !== 'annotation') {
+          topLevelRaw.push(it);
+        }
       }
-      const rawItems = (await response.json()) as any[];
-      const items = rawItems.map((it) => {
+
+      const items = topLevelRaw.map((it) => {
         const d = it.data || {};
         const creators = (d.creators || [])
           .map((c: any) => [c.firstName, c.lastName].filter(Boolean).join(' ') || c.name)
           .filter(Boolean)
           .join(', ');
+        const att = pdfAttachmentByParent.get(d.key) || null;
+        const colKeys = Array.isArray(d.collections) ? d.collections : [];
+        const colNames = colKeys.map((k: string) => colKeyToName.get(k)).filter(Boolean);
+        const publication =
+          d.publicationTitle ||
+          d.proceedingsTitle ||
+          d.bookTitle ||
+          d.conferenceName ||
+          d.websiteTitle ||
+          d.blogTitle ||
+          d.series ||
+          '';
+        const publisher = d.publisher || d.institution || d.university || '';
+        const extra = String(d.extra || '');
+        const yearMatch = String(d.date || '').match(/\b(18|19|20)\d{2}\b/);
+        const citeKeyMatch = extra.match(/^\s*Citation Key\s*:\s*(\S+)/im);
+
         return {
           key: d.key,
           title: d.title || 'Untitled',
+          shortTitle: d.shortTitle || '',
           authors: creators,
-          year: (d.date || '').slice(0, 4),
-          itemType: d.itemType,
+          date: d.date || '',
+          year: yearMatch ? yearMatch[0] : String(d.date || '').slice(0, 4),
+          itemType: d.itemType || 'document',
           doi: d.DOI || '',
           abstract: d.abstractNote || '',
-          tags: (d.tags || []).map((t: any) => t.tag),
+          publication,
+          volume: d.volume || '',
+          issue: d.issue || '',
+          pages: d.pages || '',
+          publisher,
+          place: d.place || '',
+          url: d.url || '',
+          isbn: d.ISBN || '',
+          issn: d.ISSN || '',
+          language: d.language || '',
+          extra,
+          citeKey: citeKeyMatch ? citeKeyMatch[1].trim() : '',
+          tags: (d.tags || []).map((t: any) => t.tag).filter(Boolean),
+          notes: notesByParent.get(d.key) || [],
+          collectionIds: colKeys,
+          collectionKeys: colKeys,
+          collections: colNames,
           pdfPath: null,
-          missingAttachment: true
+          pdfAttachmentKey: att ? att.attachmentKey : null,
+          pdfFileName: att ? att.fileName : null,
+          missingAttachment: !att,
+          source: 'zotero-web'
         };
       });
-      return res.json({ ok: true, source: 'web_api', collections: [], items });
+
+      return res.json({ ok: true, source: 'web_api', collections, items });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Zotero fetch failed' });
+      return res.status(err?.status || 500).json({ ok: false, error: err?.message || 'Zotero fetch failed' });
+    }
+  });
+
+  app.post('/api/zotero/web/file', async (req, res) => {
+    const { userId, apiKey, attachmentKey } = req.body || {};
+    const cleanUserId = String(userId || '').trim();
+    const cleanAttKey = String(attachmentKey || '').trim();
+    if (!cleanUserId || !apiKey || !cleanAttKey) {
+      return res.status(400).json({ ok: false, error: 'Zotero User ID, API Key, and attachment key are required.' });
+    }
+    if (!SAFE_ZOTERO_ID_RE.test(cleanUserId) || !SAFE_ZOTERO_ID_RE.test(cleanAttKey)) {
+      return res.status(400).json({ ok: false, error: 'Invalid Zotero identifier format.' });
+    }
+    try {
+      const url = `https://api.zotero.org/users/${encodeURIComponent(cleanUserId)}/items/${encodeURIComponent(cleanAttKey)}/file`;
+      const response = await fetch(url, {
+        headers: { 'Zotero-API-Key': String(apiKey), 'Zotero-API-Version': '3' },
+        redirect: 'follow'
+      });
+      if (!response.ok) {
+        return res.status(response.status).json({
+          ok: false,
+          error: `Could not download Zotero PDF (${response.status}). Make sure PDF syncing is enabled in Zotero.`
+        });
+      }
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (buf.length < 5 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return res.status(422).json({ ok: false, error: 'Zotero attachment is not a valid PDF file.' });
+      }
+      res.setHeader('Content-Type', 'application/pdf');
+      return res.send(buf);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to download Zotero PDF' });
     }
   });
 

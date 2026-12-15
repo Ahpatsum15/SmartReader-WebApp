@@ -16,10 +16,12 @@ import {
   Sparkles,
   Copy,
   Download,
-  NotebookPen
+  NotebookPen,
+  BookMarked,
+  ExternalLink
 } from 'lucide-react';
 import MemoryPanel from './MemoryPanel';
-import { buildApa, buildBibtex } from '../utils/citations';
+import { buildApa, buildBibtex, buildRis, type CitationInput } from '../utils/citations';
 import type { PdfAnalysisResult, SearchResultItem } from '../utils/pdfAnalyzer';
 
 interface DocumentSidebarProps {
@@ -30,6 +32,7 @@ interface DocumentSidebarProps {
   onSelectDoc: (doc: any) => void;
   onRemoveDoc: (filePath: string) => void;
   onOpenFolderDialog: () => void;
+  onOpenZotero?: () => void;
   analysis: PdfAnalysisResult | null;
   isAnalyzing: boolean;
   onUpdateTitle: (newTitle: string) => void;
@@ -63,6 +66,7 @@ export default function DocumentSidebar({
   onSelectDoc,
   onRemoveDoc,
   onOpenFolderDialog,
+  onOpenZotero,
   analysis,
   isAnalyzing,
   onUpdateTitle,
@@ -175,30 +179,55 @@ export default function DocumentSidebar({
       <div className="sidebar-body">
         {activeTab === 'files' && (
           <div className="sidebar-section">
-            <button
-              className="btn btn-primary"
-              style={{ width: '100%', justifyContent: 'center' }}
-              onClick={onOpenFolderDialog}
-            >
-              <FolderOpen size={14} />
-              <span>Open PDF Folder</span>
-            </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button
+                className="btn btn-primary"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={onOpenFolderDialog}
+              >
+                <FolderOpen size={14} />
+                <span>Open PDF Folder</span>
+              </button>
+              {onOpenZotero && (
+                <button
+                  className="btn"
+                  style={{ width: '100%', justifyContent: 'center' }}
+                  onClick={onOpenZotero}
+                >
+                  <BookMarked size={14} />
+                  <span>Import Zotero Folder</span>
+                </button>
+              )}
+            </div>
 
             {openDocs.length === 0 ? (
               <div className="sidebar-muted">
-                No documents open yet. Open multiple PDFs or an entire folder to switch between papers here.
+                No documents open yet. Open multiple PDFs, a local folder, or import an entire Zotero collection to switch between papers here.
               </div>
             ) : (
               openDocs.map((doc) => {
                 const isActive = doc.filePath === activeFilePath;
+                const zCol = doc.zoteroCollection || doc.zoteroMetadata?.collections?.[0];
+                const zAuthors = doc.zoteroMetadata?.authors;
+                const zYear = doc.zoteroMetadata?.year;
                 return (
                   <div
                     key={doc.filePath}
                     className={`doc-list-item ${isActive ? 'active' : ''}`}
                     onClick={() => onSelectDoc(doc)}
-                    title={doc.filePath}
+                    title={doc.title || doc.filePath}
                   >
-                    <span className="doc-list-name">{doc.title || doc.fileName}</span>
+                    <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span className="doc-list-name">{doc.title || doc.fileName}</span>
+                      {(zCol || zAuthors || zYear) && (
+                        <span style={{ fontSize: 10.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {zCol ? `Zotero: ${zCol}` : ''}
+                          {zCol && (zAuthors || zYear) ? ' · ' : ''}
+                          {zAuthors ? zAuthors.split(',')[0] : ''}
+                          {zYear ? ` (${zYear})` : ''}
+                        </span>
+                      )}
+                    </div>
                     <button
                       className="btn btn-icon"
                       style={{ width: 20, height: 20, flexShrink: 0 }}
@@ -243,230 +272,363 @@ export default function DocumentSidebar({
           </div>
         )}
 
-        {activeTab === 'info' && (
-          <div className="sidebar-section info-panel">
-            {isAnalyzing && <div className="sidebar-muted">Extracting title &amp; metadata...</div>}
+        {activeTab === 'info' && (() => {
+          const citationInput: CitationInput = {
+            title: meta.title,
+            authors: meta.authors,
+            year: meta.year || meta.verification?.year || meta.date || meta.creationDate,
+            doi: meta.doi || meta.verification?.doi,
+            publication: meta.publication,
+            volume: meta.volume,
+            issue: meta.issue,
+            pages: meta.pages,
+            publisher: meta.publisher,
+            place: meta.place,
+            url: meta.url,
+            isbn: meta.isbn,
+            issn: meta.issn,
+            itemType: meta.itemType,
+            citeKey: meta.citeKey,
+            rawBibtex: meta.rawBibtex
+          };
+          const formattedReference = meta.title ? buildApa(citationInput) : '';
+          const pubDetailParts = [
+            meta.publication,
+            meta.volume ? `Vol. ${meta.volume}${meta.issue ? `(${meta.issue})` : ''}` : meta.issue ? `No. ${meta.issue}` : '',
+            meta.pages ? `pp. ${meta.pages}` : ''
+          ].filter(Boolean);
+          const safeHref = (u?: string) => {
+            if (!u) return '';
+            const trimmed = u.trim();
+            return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+          };
+          const doiHref = meta.doi
+            ? `https://doi.org/${String(meta.doi).replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')}`
+            : '';
 
-            {activeFilePath && (
-              <button
-                className="btn btn-primary"
-                style={{ width: '100%', marginBottom: 12, justifyContent: 'center' }}
-                onClick={onVerifyPaperAI}
-                disabled={isVerifyingPaper}
-              >
-                <Sparkles size={14} />
-                <span>{isVerifyingPaper ? 'Verifying with AI...' : 'Verify Title, Authors & References with AI'}</span>
-              </button>
-            )}
+          return (
+            <div className="sidebar-section info-panel">
+              {isAnalyzing && <div className="sidebar-muted">Extracting structure &amp; metadata...</div>}
 
-            {analysis?.isScanned && (
-              <div className="scanned-banner">
-                <div className="scanned-title">
-                  <AlertTriangle size={14} />
-                  <span>Scanned PDF Detected</span>
+              {meta.fromZotero && (
+                <div className="metadata-verification">
+                  <b style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <BookMarked size={13} />
+                    <span>Imported from Zotero</span>
+                  </b>
+                  <small>
+                    Title, authors, citation, and bibliographic details are locked directly from your Zotero library.
+                  </small>
                 </div>
-                <p>
-                  This document appears to be image-based.{' '}
-                  {analysis.ocrAvailable
-                    ? 'You can run OCR on the current page to extract text.'
-                    : 'Use Area Snip (S or Shift+Drag) to analyze scanned pages directly with multimodal AI.'}
-                </p>
-                {analysis.ocrAvailable && (
-                  <button
-                    className="btn btn-primary"
-                    style={{ width: '100%', justifyContent: 'center' }}
-                    disabled={ocrLoading}
-                    onClick={() => onRunPageOcr(currentPage)}
-                  >
-                    <ScanText size={14} />
-                    <span>{ocrLoading ? 'Running OCR...' : `OCR Page ${currentPage}`}</span>
-                  </button>
-                )}
-              </div>
-            )}
+              )}
 
-            {meta.title && (
-              <div className="info-block">
-                <div className="info-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>
-                    Title{' '}
-                    <span className="metadata-confidence">
-                      {meta.titleConfidence || 'extracted'} · {meta.titleSource || 'auto'}
-                    </span>
-                  </span>
-                  {!editingTitle && (
+              {activeFilePath && !meta.fromZotero && (
+                <button
+                  className="btn btn-primary"
+                  style={{ width: '100%', marginBottom: 12, justifyContent: 'center' }}
+                  onClick={onVerifyPaperAI}
+                  disabled={isVerifyingPaper}
+                >
+                  <Sparkles size={14} />
+                  <span>{isVerifyingPaper ? 'Verifying with AI...' : 'Verify Title, Authors & References with AI'}</span>
+                </button>
+              )}
+
+              {analysis?.isScanned && (
+                <div className="scanned-banner">
+                  <div className="scanned-title">
+                    <AlertTriangle size={14} />
+                    <span>Scanned PDF Detected</span>
+                  </div>
+                  <p>
+                    This document appears to be image-based.{' '}
+                    {analysis.ocrAvailable
+                      ? 'You can run OCR on the current page to extract text.'
+                      : 'Use Area Snip (S or Shift+Drag) to analyze scanned pages directly with multimodal AI.'}
+                  </p>
+                  {analysis.ocrAvailable && (
                     <button
-                      className="btn btn-icon"
-                      style={{ width: 20, height: 20 }}
-                      onClick={() => {
-                        setTitleDraft(meta.title);
-                        setEditingTitle(true);
-                      }}
-                      title="Edit title"
+                      className="btn btn-primary"
+                      style={{ width: '100%', justifyContent: 'center' }}
+                      disabled={ocrLoading}
+                      onClick={() => onRunPageOcr(currentPage)}
                     >
-                      <Pencil size={11} />
+                      <ScanText size={14} />
+                      <span>{ocrLoading ? 'Running OCR...' : `OCR Page ${currentPage}`}</span>
                     </button>
                   )}
                 </div>
-                {editingTitle ? (
-                  <div className="title-edit-row">
-                    <input
-                      className="search-input"
-                      value={titleDraft}
-                      onChange={(e) => setTitleDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && titleDraft.trim()) {
-                          onUpdateTitle(titleDraft.trim());
+              )}
+
+              {meta.title && (
+                <div className="info-block">
+                  <div className="info-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>
+                      Title{' '}
+                      <span className="metadata-confidence">
+                        {meta.titleConfidence || 'extracted'} · {meta.titleSource || 'auto'}
+                      </span>
+                    </span>
+                    {!editingTitle && (
+                      <button
+                        className="btn btn-icon"
+                        style={{ width: 20, height: 20 }}
+                        onClick={() => {
+                          setTitleDraft(meta.title);
+                          setEditingTitle(true);
+                        }}
+                        title="Edit title"
+                      >
+                        <Pencil size={11} />
+                      </button>
+                    )}
+                  </div>
+                  {editingTitle ? (
+                    <div className="title-edit-row">
+                      <input
+                        className="search-input"
+                        value={titleDraft}
+                        onChange={(e) => setTitleDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && titleDraft.trim()) {
+                            onUpdateTitle(titleDraft.trim());
+                            setEditingTitle(false);
+                          } else if (e.key === 'Escape') {
+                            setEditingTitle(false);
+                          }
+                        }}
+                        autoFocus
+                      />
+                      <button
+                        className="btn btn-icon btn-primary"
+                        style={{ width: 26, height: 26 }}
+                        onClick={() => {
+                          if (titleDraft.trim()) onUpdateTitle(titleDraft.trim());
                           setEditingTitle(false);
-                        } else if (e.key === 'Escape') {
-                          setEditingTitle(false);
-                        }
-                      }}
-                      autoFocus
-                    />
+                        }}
+                      >
+                        <Check size={12} />
+                      </button>
+                      <button
+                        className="btn btn-icon"
+                        style={{ width: 26, height: 26 }}
+                        onClick={() => setEditingTitle(false)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="info-value strong">{meta.title}</div>
+                  )}
+                </div>
+              )}
+
+              {meta.verification && !meta.fromZotero && (
+                <div className="metadata-verification">
+                  <b>Crossref DOI match</b>
+                  <div>{meta.verification.title}</div>
+                  <small>
+                    {meta.verification.doi}
+                    {meta.verification.year ? ` · ${meta.verification.year}` : ''}
+                  </small>
+                </div>
+              )}
+
+              {meta.authors && (
+                <div className="info-block">
+                  <div className="info-label">Authors</div>
+                  <div className="info-value">{meta.authors}</div>
+                </div>
+              )}
+
+              {(pubDetailParts.length > 0 || meta.year || meta.date || meta.publisher || meta.itemType) && (
+                <div className="info-block">
+                  <div className="info-label">Publication Details</div>
+                  <div className="info-value" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {pubDetailParts.length > 0 && <div>{pubDetailParts.join(' · ')}</div>}
+                    <div className="info-meta-grid">
+                      {(meta.date || meta.year) && <span>Date: {meta.date || meta.year}</span>}
+                      {meta.publisher && <span>Publisher: {meta.publisher}</span>}
+                      {meta.itemType && <span>Type: {meta.itemType}</span>}
+                      {meta.citeKey && <span>Key: {meta.citeKey}</span>}
+                      {meta.isbn && <span>ISBN: {meta.isbn}</span>}
+                      {meta.issn && <span>ISSN: {meta.issn}</span>}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(doiHref || safeHref(meta.url)) && (
+                <div className="info-block">
+                  <div className="info-label">Identifiers &amp; Links</div>
+                  <div className="info-value" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {doiHref && (
+                      <a
+                        href={doiHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 4, wordBreak: 'break-all' }}
+                      >
+                        <span>DOI: {meta.doi}</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+                    {safeHref(meta.url) && (
+                      <a
+                        href={safeHref(meta.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 4, wordBreak: 'break-all' }}
+                      >
+                        <span>{meta.url}</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {meta.title && (
+                <div className="info-block">
+                  <div className="info-label">Reference &amp; Citation</div>
+                  {formattedReference && (
+                    <div className="ref-item" style={{ marginBottom: 6, fontSize: 11.5, lineHeight: 1.45 }}>
+                      {formattedReference}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
                     <button
-                      className="btn btn-icon btn-primary"
-                      style={{ width: 26, height: 26 }}
-                      onClick={() => {
-                        if (titleDraft.trim()) onUpdateTitle(titleDraft.trim());
-                        setEditingTitle(false);
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, fontSize: 11.5 }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(buildBibtex(citationInput)).catch(() => {});
+                        onToast?.('Copied BibTeX citation');
                       }}
                     >
-                      <Check size={12} />
+                      <Copy size={12} />
+                      <span>BibTeX</span>
                     </button>
                     <button
-                      className="btn btn-icon"
-                      style={{ width: 26, height: 26 }}
-                      onClick={() => setEditingTitle(false)}
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, fontSize: 11.5 }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(buildApa(citationInput)).catch(() => {});
+                        onToast?.('Copied APA reference');
+                      }}
                     >
-                      <X size={12} />
+                      <Copy size={12} />
+                      <span>APA</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, fontSize: 11.5 }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(buildRis(citationInput)).catch(() => {});
+                        onToast?.('Copied RIS reference');
+                      }}
+                    >
+                      <Copy size={12} />
+                      <span>RIS</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, fontSize: 11.5 }}
+                      onClick={() => {
+                        const bib = buildBibtex(citationInput);
+                        const blob = new Blob([bib], { type: 'application/x-bibtex;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `${(meta.citeKey || meta.title || 'paper').slice(0, 40).replace(/[^\w\s-]/g, '').trim() || 'citation'}.bib`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        onToast?.('Downloaded .bib file');
+                      }}
+                    >
+                      <Download size={12} />
+                      <span>.bib</span>
                     </button>
                   </div>
-                ) : (
-                  <div className="info-value strong">{meta.title}</div>
-                )}
-              </div>
-            )}
-
-            {meta.verification && (
-              <div className="metadata-verification">
-                <b>Crossref DOI match</b>
-                <div>{meta.verification.title}</div>
-                <small>
-                  {meta.verification.doi}
-                  {meta.verification.year ? ` · ${meta.verification.year}` : ''}
-                </small>
-              </div>
-            )}
-
-            {meta.authors && (
-              <div className="info-block">
-                <div className="info-label">Authors</div>
-                <div className="info-value">{meta.authors}</div>
-              </div>
-            )}
-
-            {meta.title && (
-              <div className="info-block">
-                <div className="info-label">Cite Paper</div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ height: 26, fontSize: 11.5 }}
-                    onClick={async () => {
-                      const bib = buildBibtex({
-                        title: meta.title,
-                        authors: meta.authors,
-                        year: meta.verification?.year || meta.creationDate,
-                        doi: meta.doi || meta.verification?.doi
-                      });
-                      await navigator.clipboard.writeText(bib).catch(() => {});
-                      onToast?.('Copied BibTeX citation');
-                    }}
-                  >
-                    <Copy size={12} />
-                    <span>BibTeX</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ height: 26, fontSize: 11.5 }}
-                    onClick={async () => {
-                      const apa = buildApa({
-                        title: meta.title,
-                        authors: meta.authors,
-                        year: meta.verification?.year || meta.creationDate,
-                        doi: meta.doi || meta.verification?.doi
-                      });
-                      await navigator.clipboard.writeText(apa).catch(() => {});
-                      onToast?.('Copied APA citation');
-                    }}
-                  >
-                    <Copy size={12} />
-                    <span>APA</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ height: 26, fontSize: 11.5 }}
-                    onClick={() => {
-                      const bib = buildBibtex({
-                        title: meta.title,
-                        authors: meta.authors,
-                        year: meta.verification?.year || meta.creationDate,
-                        doi: meta.doi || meta.verification?.doi
-                      });
-                      const blob = new Blob([bib], { type: 'application/x-bibtex;charset=utf-8' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = `${(meta.title || 'paper').slice(0, 40).replace(/[^\w\s-]/g, '').trim() || 'citation'}.bib`;
-                      a.click();
-                      URL.revokeObjectURL(url);
-                      onToast?.('Downloaded .bib file');
-                    }}
-                  >
-                    <Download size={12} />
-                    <span>.bib</span>
-                  </button>
                 </div>
-              </div>
-            )}
+              )}
 
-            {analysis?.abstract && (
-              <div className="info-block">
-                <div className="info-label">Abstract</div>
-                <div className="info-value abstract-text">{analysis.abstract}</div>
-              </div>
-            )}
-
-            {meta.pageCount && (
-              <div className="info-block">
-                <div className="info-label">Document Info</div>
-                <div className="info-meta-grid">
-                  <span>Pages: {meta.pageCount}</span>
-                  <span>
-                    Size: {meta.fileSize ? `${(meta.fileSize / (1024 * 1024)).toFixed(2)} MB` : '—'}
-                  </span>
+              {Array.isArray(meta.collections) && meta.collections.length > 0 && (
+                <div className="info-block">
+                  <div className="info-label">Zotero Folders</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {meta.collections.map((col: string, idx: number) => (
+                      <span key={`${col}-${idx}`} className="chip-btn" style={{ cursor: 'default', fontSize: 11 }}>
+                        {col}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {references.length > 0 && (
-              <div className="info-block">
-                <div className="info-label">References ({references.length})</div>
-                <div className="refs-list">
-                  {references.slice(0, 25).map((ref, idx) => (
-                    <div key={idx} className="ref-item">
-                      {ref}
-                    </div>
-                  ))}
+              {Array.isArray(meta.tags) && meta.tags.length > 0 && (
+                <div className="info-block">
+                  <div className="info-label">Tags</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {meta.tags.map((tag: string, idx: number) => (
+                      <span key={`${tag}-${idx}`} className="chip-btn" style={{ cursor: 'default', fontSize: 11 }}>
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+
+              {analysis?.abstract && (
+                <div className="info-block">
+                  <div className="info-label">Abstract</div>
+                  <div className="info-value abstract-text">{analysis.abstract}</div>
+                </div>
+              )}
+
+              {Array.isArray(meta.zoteroNotes) && meta.zoteroNotes.length > 0 && (
+                <div className="info-block">
+                  <div className="info-label">Zotero Notes ({meta.zoteroNotes.length})</div>
+                  <div className="refs-list">
+                    {meta.zoteroNotes.map((note: string, idx: number) => (
+                      <div key={idx} className="ref-item">
+                        {note}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {meta.pageCount && (
+                <div className="info-block">
+                  <div className="info-label">Document Info</div>
+                  <div className="info-meta-grid">
+                    <span>Pages: {meta.pageCount}</span>
+                    <span>
+                      Size: {meta.fileSize ? `${(meta.fileSize / (1024 * 1024)).toFixed(2)} MB` : '—'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {references.length > 0 && (
+                <div className="info-block">
+                  <div className="info-label">In-Paper References ({references.length})</div>
+                  <div className="refs-list">
+                    {references.slice(0, 25).map((ref, idx) => (
+                      <div key={idx} className="ref-item">
+                        {ref}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {activeTab === 'search' && (
           <div className="sidebar-section">

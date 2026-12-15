@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('smartReader', {
   selectZoteroDir: () => ipcRenderer.invoke('zotero:selectDir'),
   listZoteroLocal: (dir) => ipcRenderer.invoke('zotero:listLocal', dir),
   fetchZoteroWeb: (creds) => ipcRenderer.invoke('zotero:fetchWeb', creds),
+  downloadZoteroWebPdf: (payload) => ipcRenderer.invoke('zotero:downloadWebPdf', payload),
   exportZoteroNote: (payload) => ipcRenderer.invoke('zotero:exportNote', payload),
 
   kbListDocs: () => ipcRenderer.invoke('kb:listDocs'),

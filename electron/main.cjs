@@ -645,6 +645,15 @@ ipcMain.handle('zotero:fetchWeb', (_event, creds = {}) => {
   assertExternalAllowed(config, 'zoteroWeb');
   return zotero.fetchWebApiLibrary({ ...creds, apiKey: creds.apiKey || config.zotero?.apiKey || '' });
 });
+ipcMain.handle('zotero:downloadWebPdf', (_event, payload = {}) => {
+  const config = loadConfig();
+  assertExternalAllowed(config, 'zoteroWeb');
+  return zotero.downloadWebApiPdf({
+    ...payload,
+    apiKey: payload.apiKey || config.zotero?.apiKey || '',
+    cacheDir: path.join(CONFIG_DIR, 'zotero-cache')
+  });
+});
 ipcMain.handle('zotero:exportNote', (_event, payload) => {
   const config = loadConfig();
   assertExternalAllowed(config, 'zoteroWeb');
@@ -1065,7 +1074,21 @@ ipcMain.handle('session:load', () => {
 ipcMain.handle('session:save', (_event, session) => {
   const documents = (Array.isArray(session?.documents) ? session.documents : [])
     .filter((doc) => typeof doc?.filePath === 'string' && path.isAbsolute(doc.filePath))
-    .map(({ filePath, fileName, title, lastPage }) => ({ filePath, fileName: String(fileName || path.basename(filePath)), title: String(title || ''), lastPage: Math.max(1, Number.parseInt(lastPage, 10) || 1) }));
+    .map(({ filePath, fileName, title, lastPage, zoteroMetadata, zoteroCollection }) => {
+      const entry = {
+        filePath,
+        fileName: String(fileName || path.basename(filePath)),
+        title: String(title || ''),
+        lastPage: Math.max(1, Number.parseInt(lastPage, 10) || 1)
+      };
+      if (zoteroMetadata && typeof zoteroMetadata === 'object' && zoteroMetadata.title) {
+        entry.zoteroMetadata = zoteroMetadata;
+      }
+      if (typeof zoteroCollection === 'string' && zoteroCollection.trim()) {
+        entry.zoteroCollection = zoteroCollection.trim();
+      }
+      return entry;
+    });
   const activeFilePath = documents.some((doc) => doc.filePath === session?.activeFilePath) ? session.activeFilePath : null;
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
   fs.writeFileSync(SESSION_PATH, JSON.stringify({ documents, activeFilePath }), { encoding: 'utf-8', mode: 0o600 });
