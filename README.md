@@ -28,6 +28,11 @@ Smart Reader is an advanced, cross-platform academic paper reading and research 
    npm run build
    ```
 
+## Author & Copyright
+
+Made by **Ahpatsum15** — [github.com/Ahpatsum15](https://github.com/Ahpatsum15)
+
 ## License
 
+Copyright © 2026 Ahpatsum15. All Rights Reserved.
 This software is provided under source-available, non-commercial terms. See the [LICENSE](LICENSE) file for details.

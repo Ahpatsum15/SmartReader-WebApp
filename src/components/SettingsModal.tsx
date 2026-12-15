@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Github, ExternalLink } from 'lucide-react';
 import { PROVIDERS, getProviderMeta } from '../utils/providers';
 import type { AppConfig } from '../utils/bridge';
 
@@ -250,6 +251,20 @@ export default function SettingsModal({
         <div className="field">
           <label>Assistant Instructions</label>
           <textarea rows={3} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} />
+        </div>
+
+        <div className="modal-attribution">
+          <span>© 2026 Ahpatsum15 · All Rights Reserved · Made by Ahpatsum15</span>
+          <a
+            className="attribution-link"
+            href="https://github.com/Ahpatsum15"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Github size={13} />
+            <span>GitHub (@Ahpatsum15)</span>
+            <ExternalLink size={11} />
+          </a>
         </div>
 
         <div className="modal-actions">

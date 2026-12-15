@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, X, Sparkles, BookmarkPlus } from 'lucide-react';
+import { Send, X, Sparkles, BookmarkPlus, NotebookPen } from 'lucide-react';
 import modesData from '../../shared/explanationModes.json';
 
 const HIGHLIGHT_COLORS = [
@@ -29,7 +29,7 @@ interface FloatingAskBoxProps {
   onChangeMode: (m: string) => void;
   onChangeDepth: (d: string) => void;
   onSubmitAI: (prompt: string, color: string, modeId: string, depthId: string) => void;
-  onSaveAnnotation: (args: { note: string; color: string }) => void;
+  onSaveAnnotation: (args: { note: string; color: string; sendToNotebook?: boolean }) => void;
   onClose: () => void;
 }
 
@@ -208,14 +208,24 @@ export default function FloatingAskBox({
           }}
         />
         {noteMode ? (
-          <button
-            className="btn btn-primary btn-icon"
-            style={{ height: 36, width: 36 }}
-            onClick={handleSaveNote}
-            title="Save Highlight & Note"
-          >
-            <BookmarkPlus size={15} />
-          </button>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              className="btn btn-primary btn-icon"
+              style={{ height: 36, width: 36 }}
+              onClick={handleSaveNote}
+              title="Save Highlight & Note"
+            >
+              <BookmarkPlus size={15} />
+            </button>
+            <button
+              className="btn btn-icon"
+              style={{ height: 36, width: 36 }}
+              onClick={() => onSaveAnnotation({ note: prompt.trim(), color, sendToNotebook: true })}
+              title="Highlight & Send directly to Research Notebook"
+            >
+              <NotebookPen size={15} />
+            </button>
+          </div>
         ) : (
           <button
             className="btn btn-primary btn-icon"

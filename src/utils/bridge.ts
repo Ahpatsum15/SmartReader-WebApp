@@ -481,5 +481,15 @@ export const bridge = {
       else map.set(e.sourcePath, { sourcePath: e.sourcePath, title: e.paper, count: 1 });
     }
     return Array.from(map.values());
+  },
+
+  async kbGetPassagesForDocs(sourcePaths: string[], perDoc = 6): Promise<any[]> {
+    const entries = readJson<any[]>('kb_entries', []);
+    const selected: any[] = [];
+    for (const sp of sourcePaths) {
+      const docChunks = entries.filter((e) => e.sourcePath === sp);
+      selected.push(...docChunks.slice(0, perDoc));
+    }
+    return selected;
   }
 };

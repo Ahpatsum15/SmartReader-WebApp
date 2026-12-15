@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, RefreshCw, FileUp, AlertCircle, X } from 'lucide-react';
+import { FolderOpen, RefreshCw, FileUp, AlertCircle, X, Copy } from 'lucide-react';
 import { getDefaultZoteroPlaceholder, isElectronEnv } from '../utils/platform';
+import { buildBibtex } from '../utils/citations';
 
 interface ZoteroModalProps {
   config: any;
@@ -164,20 +165,40 @@ export default function ZoteroModal({
                     {it.authors || 'Unknown authors'} {it.year ? `(${it.year})` : ''}
                   </div>
                 </div>
-                {it.pdfPath ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                   <button
-                    className="btn btn-primary"
-                    onClick={() => onImportPdf(it)}
-                    disabled={openedPaths.has(it.pdfPath)}
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      const bib = buildBibtex({
+                        title: it.title,
+                        authors: it.authors,
+                        year: it.year,
+                        doi: it.doi
+                      });
+                      await navigator.clipboard.writeText(bib).catch(() => {});
+                      setStatus(`Copied BibTeX for "${(it.title || 'paper').slice(0, 28)}"`);
+                    }}
+                    title="Copy BibTeX citation"
                   >
-                    <FileUp size={13} />
-                    <span>{openedPaths.has(it.pdfPath) ? 'Opened' : 'Open PDF'}</span>
+                    <Copy size={12} />
+                    <span>BibTeX</span>
                   </button>
-                ) : (
-                  <span style={{ fontSize: 11, color: '#6c768a', display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <AlertCircle size={12} /> Metadata only
-                  </span>
-                )}
+                  {it.pdfPath ? (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => onImportPdf(it)}
+                      disabled={openedPaths.has(it.pdfPath)}
+                    >
+                      <FileUp size={13} />
+                      <span>{openedPaths.has(it.pdfPath) ? 'Opened' : 'Open PDF'}</span>
+                    </button>
+                  ) : (
+                    <span style={{ fontSize: 11, color: '#6c768a', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <AlertCircle size={12} /> Metadata only
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
             {filteredItems.length === 0 && (

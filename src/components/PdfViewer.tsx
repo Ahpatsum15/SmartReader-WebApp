@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { FileUp, FolderOpen, ArrowRight, Clock3, Search, Highlighter, Sparkles, BookOpen } from 'lucide-react';
+import { FileUp, FolderOpen, ArrowRight, Clock3, Search, Highlighter, Sparkles, BookOpen, Github, ExternalLink } from 'lucide-react';
 import { MOD_LABEL } from '../utils/platform';
 
 const logFailure = (area: string, error: unknown) =>
@@ -701,6 +701,20 @@ export default function PdfViewer({
               </div>
             </section>
           </div>
+
+          <footer className="dashboard-footer">
+            <span>© 2026 Ahpatsum15 · All Rights Reserved · Made by Ahpatsum15</span>
+            <a
+              className="attribution-link"
+              href="https://github.com/Ahpatsum15"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Github size={13} />
+              <span>github.com/Ahpatsum15</span>
+              <ExternalLink size={11} />
+            </a>
+          </footer>
         </div>
       </div>
     );

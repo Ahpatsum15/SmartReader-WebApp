@@ -13,9 +13,13 @@ import {
   Pencil,
   Check,
   X,
-  Sparkles
+  Sparkles,
+  Copy,
+  Download,
+  NotebookPen
 } from 'lucide-react';
 import MemoryPanel from './MemoryPanel';
+import { buildApa, buildBibtex } from '../utils/citations';
 import type { PdfAnalysisResult, SearchResultItem } from '../utils/pdfAnalyzer';
 
 interface DocumentSidebarProps {
@@ -33,6 +37,8 @@ interface DocumentSidebarProps {
   onJumpToPage: (page: number) => void;
   onDeleteAnnotation: (id: string) => void;
   onUpdateAnnotationNote: (id: string, note: string) => void;
+  onSendAnnotationToNotebook?: (ann: any) => void;
+  onToast?: (msg: string) => void;
   searchResults: SearchResultItem[];
   isSearching: boolean;
   onRunSearch: (query: string) => void;
@@ -64,6 +70,8 @@ export default function DocumentSidebar({
   onJumpToPage,
   onDeleteAnnotation,
   onUpdateAnnotationNote,
+  onSendAnnotationToNotebook,
+  onToast,
   searchResults,
   isSearching,
   onRunSearch,
@@ -358,6 +366,74 @@ export default function DocumentSidebar({
               </div>
             )}
 
+            {meta.title && (
+              <div className="info-block">
+                <div className="info-label">Cite Paper</div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={async () => {
+                      const bib = buildBibtex({
+                        title: meta.title,
+                        authors: meta.authors,
+                        year: meta.verification?.year || meta.creationDate,
+                        doi: meta.doi || meta.verification?.doi
+                      });
+                      await navigator.clipboard.writeText(bib).catch(() => {});
+                      onToast?.('Copied BibTeX citation');
+                    }}
+                  >
+                    <Copy size={12} />
+                    <span>BibTeX</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={async () => {
+                      const apa = buildApa({
+                        title: meta.title,
+                        authors: meta.authors,
+                        year: meta.verification?.year || meta.creationDate,
+                        doi: meta.doi || meta.verification?.doi
+                      });
+                      await navigator.clipboard.writeText(apa).catch(() => {});
+                      onToast?.('Copied APA citation');
+                    }}
+                  >
+                    <Copy size={12} />
+                    <span>APA</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={() => {
+                      const bib = buildBibtex({
+                        title: meta.title,
+                        authors: meta.authors,
+                        year: meta.verification?.year || meta.creationDate,
+                        doi: meta.doi || meta.verification?.doi
+                      });
+                      const blob = new Blob([bib], { type: 'application/x-bibtex;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(meta.title || 'paper').slice(0, 40).replace(/[^\w\s-]/g, '').trim() || 'citation'}.bib`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      onToast?.('Downloaded .bib file');
+                    }}
+                  >
+                    <Download size={12} />
+                    <span>.bib</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {analysis?.abstract && (
               <div className="info-block">
                 <div className="info-label">Abstract</div>
@@ -458,17 +534,32 @@ export default function DocumentSidebar({
               >
                 <div className="annotation-head">
                   <span className="msg-page-badge">Page {ann.page}</span>
-                  <button
-                    className="btn btn-icon"
-                    style={{ width: 22, height: 22 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteAnnotation(ann.id);
-                    }}
-                    title="Delete annotation"
-                  >
-                    <Trash2 size={12} />
-                  </button>
+                  <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                    {onSendAnnotationToNotebook && (
+                      <button
+                        className="btn btn-icon"
+                        style={{ width: 22, height: 22 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSendAnnotationToNotebook(ann);
+                        }}
+                        title="Send to Research Notebook"
+                      >
+                        <NotebookPen size={12} />
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-icon"
+                      style={{ width: 22, height: 22 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteAnnotation(ann.id);
+                      }}
+                      title="Delete annotation"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
                 </div>
 
                 {ann.text && <div className="annotation-quote">“{ann.text}”</div>}

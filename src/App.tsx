@@ -46,8 +46,8 @@ import {
   type SearchResultItem
 } from './utils/pdfAnalyzer';
 import { buildPaperRagIndex, queryPaperRag, type PaperRagIndex } from './utils/ragEngine';
+import { deletePdfBytesFromDb, loadPdfBytesFromDb, savePdfBytesToDb } from './utils/pdfStorage';
 import modesData from '../shared/explanationModes.json';
-import appLogo from '../assets/smart-reader-icon.png';
 
 const logFailure = (area: string, error: unknown) =>
   console.warn(`[Smart Reader] ${area} failed (${(error as Error)?.name || 'Error'})`);
@@ -128,6 +128,8 @@ export default function App() {
   const [leftTab, setLeftTab] = useState('toc');
 
   const [showNotebook, setShowNotebook] = useState(false);
+  const [notebookDocked, setNotebookDocked] = useState(false);
+  const [notebookInitialNoteId, setNotebookInitialNoteId] = useState<string | null>(null);
   const [obsidianPayload, setObsidianPayload] = useState<any>(null);
   const [showZotero, setShowZotero] = useState(false);
   const [showKB, setShowKB] = useState(false);
@@ -252,6 +254,14 @@ export default function App() {
         await loadDocumentState(targetPath, knownName || cached.fileName, cached.bytes, cached.fileSize);
         return;
       }
+      if (targetPath.startsWith('web://') && targetPath !== 'web://sample-paper') {
+        const stored = await loadPdfBytesFromDb(targetPath);
+        if (stored) {
+          docBytesCacheRef.current.set(targetPath, stored);
+          await loadDocumentState(targetPath, knownName || stored.fileName, stored.bytes, stored.fileSize);
+          return;
+        }
+      }
       if (targetPath === 'web://sample-paper') {
         const res = await fetch('/api/sample-paper');
         const buf = new Uint8Array(await res.arrayBuffer());
@@ -340,7 +350,7 @@ export default function App() {
         sessionLoaded.current = true;
         if (session?.activeFilePath && docs.some((doc) => doc.filePath === session.activeFilePath)) {
           const doc = docs.find((item) => item.filePath === session.activeFilePath);
-          if (doc && ((window as any).smartReader || doc.filePath === 'web://sample-paper')) {
+          if (doc && ((window as any).smartReader || doc.filePath.startsWith('web://'))) {
             loadDocumentByPath(doc.filePath, doc.fileName);
           }
         }
@@ -463,6 +473,7 @@ export default function App() {
           const buf = new Uint8Array(await file.arrayBuffer());
           const virtualPath = `web://${file.name}::${file.size}`;
           docBytesCacheRef.current.set(virtualPath, { bytes: buf, fileName: file.name, fileSize: file.size });
+          savePdfBytesToDb(virtualPath, file.name, file.size, buf);
           docsToAdd.push({ filePath: virtualPath, fileName: file.name, fileSize: file.size });
           if (!firstDoc) firstDoc = { path: virtualPath, name: file.name, bytes: buf, size: file.size };
         }
@@ -755,7 +766,33 @@ export default function App() {
     });
   };
 
-  const handleSaveAnnotationOnly = ({ note, color }: { note: string; color: string }) => {
+  const handleSendAnnotationToNotebook = async (ann: any) => {
+    const titleBase = (ann.note || ann.text || '').trim().slice(0, 68);
+    const res = await bridge.upsertNote({
+      title: titleBase || `${analysis?.metadata?.title || fileName || 'Paper'} Highlight (p.${ann.page || currentPage})`,
+      excerpt: ann.text || '',
+      explanation: ann.note || '',
+      sourceDoc: analysis?.metadata?.title || fileName,
+      sourcePath: filePath || '',
+      page: ann.page || currentPage,
+      tags: ['highlight']
+    });
+    if (res?.saved?.id) {
+      setNotebookInitialNoteId(res.saved.id);
+    }
+    setShowNotebook(true);
+    showToast(res?.deduplicated ? 'Opened existing note in Notebook' : 'Sent highlight to Research Notebook');
+  };
+
+  const handleSaveAnnotationOnly = async ({
+    note,
+    color,
+    sendToNotebook = false
+  }: {
+    note: string;
+    color: string;
+    sendToNotebook?: boolean;
+  }) => {
     if (!activeSelection) return;
     const sel = activeSelection;
     setActiveSelection(null);
@@ -774,6 +811,9 @@ export default function App() {
     persistAnnotations([...annotations, newAnn]);
     setShowLeftSidebar(true);
     setLeftTab('annotations');
+    if (sendToNotebook) {
+      await handleSendAnnotationToNotebook(newAnn);
+    }
   };
 
   const handleFollowUp = (prompt: string) => {
@@ -898,6 +938,8 @@ export default function App() {
 
   const handleDeleteDocumentData = async (doc: any) => {
     await bridge.deleteDocumentData(doc.filePath);
+    deletePdfBytesFromDb(doc.filePath);
+    docBytesCacheRef.current.delete(doc.filePath);
     setOpenDocs((prev) => prev.filter((item) => item.filePath !== doc.filePath));
     if (doc.filePath === filePath) {
       setFilePath(null);
@@ -974,7 +1016,7 @@ export default function App() {
 
           <div className="brand">
             <div className="brand-badge">
-              <img src={appLogo} alt="Smart Reader" />
+              <img src="/assets/aistudio/logo_smart-reader_72aa3db6.jpeg" alt="Smart Reader" />
             </div>
             <span>Smart Reader</span>
           </div>
@@ -1093,6 +1135,7 @@ export default function App() {
                 <button
                   role="menuitem"
                   onClick={() => {
+                    setNotebookInitialNoteId(null);
                     setShowNotebook(true);
                     setShowTools(false);
                   }}
@@ -1212,6 +1255,8 @@ export default function App() {
             onUpdateAnnotationNote={(id, note) =>
               persistAnnotations(annotations.map((a) => (a.id === id ? { ...a, note } : a)))
             }
+            onSendAnnotationToNotebook={handleSendAnnotationToNotebook}
+            onToast={showToast}
             searchResults={searchResults}
             isSearching={isSearching}
             onRunSearch={handleRunSearch}
@@ -1356,6 +1401,34 @@ export default function App() {
             />
           </>
         )}
+
+        {showNotebook && notebookDocked && (
+          <NotebookModal
+            currentDocTitle={analysis?.metadata?.title || fileName}
+            currentDocPath={filePath}
+            currentPage={currentPage}
+            initialNoteId={notebookInitialNoteId}
+            isDocked={true}
+            onToggleDock={() => setNotebookDocked(false)}
+            onJumpToPage={async (page, docPath) => {
+              if (docPath && docPath !== filePath) {
+                await loadDocumentByPath(docPath);
+                setTimeout(() => handleJumpToPage(page), 350);
+              } else {
+                handleJumpToPage(page);
+              }
+            }}
+            onToast={showToast}
+            onSendToObsidian={(payload) => {
+              setShowNotebook(false);
+              setObsidianPayload(payload);
+            }}
+            onClose={() => {
+              setShowNotebook(false);
+              setNotebookInitialNoteId(null);
+            }}
+          />
+        )}
       </main>
 
       <FloatingAskBox
@@ -1381,16 +1454,31 @@ export default function App() {
         />
       )}
 
-      {showNotebook && (
+      {showNotebook && !notebookDocked && (
         <NotebookModal
           currentDocTitle={analysis?.metadata?.title || fileName}
           currentDocPath={filePath}
           currentPage={currentPage}
+          initialNoteId={notebookInitialNoteId}
+          isDocked={false}
+          onToggleDock={() => setNotebookDocked(true)}
+          onJumpToPage={async (page, docPath) => {
+            if (docPath && docPath !== filePath) {
+              await loadDocumentByPath(docPath);
+              setTimeout(() => handleJumpToPage(page), 350);
+            } else {
+              handleJumpToPage(page);
+            }
+          }}
+          onToast={showToast}
           onSendToObsidian={(payload) => {
             setShowNotebook(false);
             setObsidianPayload(payload);
           }}
-          onClose={() => setShowNotebook(false)}
+          onClose={() => {
+            setShowNotebook(false);
+            setNotebookInitialNoteId(null);
+          }}
         />
       )}
 
@@ -1426,6 +1514,12 @@ export default function App() {
             setShowKB(false);
             setTimeout(() => handleJumpToPage(page), 350);
           }}
+          onSaveMatrixToNotebook={(noteId) => {
+            setShowKB(false);
+            setNotebookInitialNoteId(noteId);
+            setShowNotebook(true);
+          }}
+          onToast={showToast}
           onClose={() => setShowKB(false)}
         />
       )}

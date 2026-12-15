@@ -3,6 +3,7 @@
   "private": true,
   "version": "1.1.0",
   "description": "Cross-platform scientific PDF reader for Windows, macOS, Linux, and Web with intelligent TOC & title extraction, highlight-to-ask, area snip, RAG, and reading memory.",
+  "author": "Ahpatsum15 <https://github.com/Ahpatsum15>",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
