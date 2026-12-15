@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { FileUp, FolderOpen, ArrowRight, Clock3, Search, Highlighter, Sparkles, BookOpen, Github, ExternalLink } from 'lucide-react';
+import { FileUp, FolderOpen, ArrowRight, Clock3, Search, Highlighter, Sparkles, BookOpen, Github, ExternalLink, AlertCircle } from 'lucide-react';
 import { MOD_LABEL } from '../utils/platform';
 
 const logFailure = (area: string, error: unknown) =>
@@ -11,6 +11,17 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
   import.meta.url
 ).toString();
+
+function getPdfjsAssetUrls() {
+  const base = new URL('pdfjs/', window.location.href).href;
+  return {
+    wasmUrl: `${base}wasm/`,
+    cMapUrl: `${base}cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${base}standard_fonts/`,
+    iccUrl: `${base}iccs/`
+  };
+}
 
 class ElectronRangeTransport extends pdfjsLib.PDFDataRangeTransport {
   private handleId: number;
@@ -72,6 +83,7 @@ const PdfPage = React.memo(function PdfPage({
     height: cachedBase.h * scale
   });
   const [rendered, setRendered] = useState(false);
+  const [renderError, setRenderError] = useState<string | null>(null);
   const [dragBox, setDragBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -110,82 +122,96 @@ const PdfPage = React.memo(function PdfPage({
         textLayerRef.current.innerHTML = '';
       }
       setRendered(false);
+      setRenderError(null);
       return;
     }
 
     let cancelled = false;
+    setRenderError(null);
 
     async function renderPage() {
-      const page = await pdfDoc.getPage(pageNumber);
-      if (cancelled) return;
-
-      const baseVp = page.getViewport({ scale: 1 });
-      pageSizeCache.current.set(pageNumber, { w: baseVp.width, h: baseVp.height });
-
-      const viewport = page.getViewport({ scale });
-      setViewportSize({ width: viewport.width, height: viewport.height });
-
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
-      canvas.style.width = `${viewport.width}px`;
-      canvas.style.height = `${viewport.height}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      if (renderTaskRef.current) {
-        try {
-          renderTaskRef.current.cancel();
-        } catch {}
-      }
-
-      const renderTask = page.render({ canvas, canvasContext: ctx, viewport });
-      renderTaskRef.current = renderTask;
-
       try {
-        await renderTask.promise;
-      } catch (err: any) {
-        if (err?.name !== 'RenderingCancelledException') {
-          logFailure('PDF page render', err);
-        }
-        return;
-      }
+        const page = await pdfDoc.getPage(pageNumber);
+        if (cancelled) return;
 
-      if (cancelled) return;
-      setRendered(true);
+        const baseVp = page.getViewport({ scale: 1 });
+        pageSizeCache.current.set(pageNumber, { w: baseVp.width, h: baseVp.height });
 
-      const textContent = await page.getTextContent();
-      if (cancelled) return;
+        const viewport = page.getViewport({ scale });
+        setViewportSize({ width: viewport.width, height: viewport.height });
 
-      const pageText = textContent.items
-        .map((item: any) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      pageTextCache.current.set(pageNumber, pageText);
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
-      const textLayerDiv = textLayerRef.current;
-      if (textLayerDiv) {
-        textLayerDiv.innerHTML = '';
-        textLayerDiv.style.setProperty('--scale-factor', String(scale));
-        if (textLayerTaskRef.current) {
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${viewport.width}px`;
+        canvas.style.height = `${viewport.height}px`;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+        if (renderTaskRef.current) {
           try {
-            textLayerTaskRef.current.cancel();
+            renderTaskRef.current.cancel();
           } catch {}
         }
-        const textLayer = new pdfjsLib.TextLayer({
-          textContentSource: textContent,
-          container: textLayerDiv,
-          viewport
-        });
-        textLayerTaskRef.current = textLayer;
+
+        const renderTask = page.render({ canvas, canvasContext: ctx, viewport });
+        renderTaskRef.current = renderTask;
+
         try {
-          await textLayer.render();
-        } catch {}
+          await renderTask.promise;
+        } catch (err: any) {
+          if (err?.name !== 'RenderingCancelledException') {
+            logFailure('PDF page render', err);
+            if (!cancelled) {
+              setRenderError(err?.message || 'Unable to render page');
+            }
+          }
+          return;
+        }
+
+        if (cancelled) return;
+        setRendered(true);
+
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+
+        const pageText = textContent.items
+          .map((item: any) => ('str' in item ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        pageTextCache.current.set(pageNumber, pageText);
+
+        const textLayerDiv = textLayerRef.current;
+        if (textLayerDiv) {
+          textLayerDiv.innerHTML = '';
+          textLayerDiv.style.setProperty('--scale-factor', String(scale));
+          if (textLayerTaskRef.current) {
+            try {
+              textLayerTaskRef.current.cancel();
+            } catch {}
+          }
+          const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: textContent,
+            container: textLayerDiv,
+            viewport
+          });
+          textLayerTaskRef.current = textLayer;
+          try {
+            await textLayer.render();
+          } catch {}
+        }
+      } catch (err: any) {
+        if (!cancelled && err?.name !== 'RenderingCancelledException') {
+          logFailure('PDF page setup', err);
+          setRenderError(err?.message || 'Unable to display this page');
+        }
       }
     }
 
@@ -335,8 +361,13 @@ const PdfPage = React.memo(function PdfPage({
         }
       }}
     >
-      {!rendered && <div className="pdf-page-placeholder">Page {pageNumber}</div>}
-      <canvas ref={canvasRef} style={{ display: shouldRender ? 'block' : 'none' }} />
+      {!rendered && !renderError && <div className="pdf-page-placeholder">Page {pageNumber}</div>}
+      {renderError && (
+        <div className="pdf-page-placeholder">
+          <span>Could not render Page {pageNumber}: {renderError}</span>
+        </div>
+      )}
+      <canvas ref={canvasRef} style={{ display: shouldRender && !renderError ? 'block' : 'none' }} />
       <div ref={textLayerRef} className="textLayer" />
 
       {pageSearchRects.map((r: any, idx: number) => (
@@ -433,6 +464,8 @@ export default function PdfViewer({
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [renderAnchorPage, setRenderAnchorPage] = useState(1);
+  const [docGeneration, setDocGeneration] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef(new Map<number, HTMLDivElement>());
@@ -440,6 +473,7 @@ export default function PdfViewer({
   const pageSizeCache = useRef(new Map<number, { w: number; h: number }>());
   const scrollRafRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
+  const jumpedDocRef = useRef<PDFDocumentProxy | null>(null);
 
   const registerPageRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     if (el) pageRefs.current.set(pageNum, el);
@@ -450,6 +484,8 @@ export default function PdfViewer({
     if (!filePath && !pdfBytes) {
       setPdfDoc(null);
       setNumPages(0);
+      setLoadError(null);
+      jumpedDocRef.current = null;
       pageTextCache.current.clear();
       pageSizeCache.current.clear();
       return;
@@ -458,13 +494,25 @@ export default function PdfViewer({
     let cancelled = false;
     let activeHandleId: number | null = null;
     let loadingTask: any = null;
+    setLoadError(null);
+    setPdfDoc(null);
+    setNumPages(0);
+    jumpedDocRef.current = null;
     pageTextCache.current.clear();
     pageSizeCache.current.clear();
 
     async function load() {
       const electronApi = (window as any).smartReader;
+      const assetUrls = getPdfjsAssetUrls();
+
       if (pdfBytes) {
-        loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice(0) });
+        if (pdfBytes.byteLength === 0) {
+          throw new Error('This PDF file appears empty (0 bytes). Re-open it from your computer.');
+        }
+        loadingTask = pdfjsLib.getDocument({
+          data: pdfBytes.slice(0),
+          ...assetUrls
+        });
       } else if (filePath && electronApi?.openPdfHandle) {
         const { handleId, fileSize } = await electronApi.openPdfHandle(filePath);
         if (cancelled) {
@@ -475,8 +523,11 @@ export default function PdfViewer({
         const rangeTransport = new ElectronRangeTransport(fileSize, handleId);
         loadingTask = pdfjsLib.getDocument({
           range: rangeTransport,
-          rangeChunkSize: 65536
+          rangeChunkSize: 65536,
+          ...assetUrls
         });
+      } else {
+        throw new Error('Could not read the saved PDF data. Re-open the file from your computer.');
       }
 
       if (!loadingTask) return;
@@ -485,14 +536,22 @@ export default function PdfViewer({
         (doc as unknown as { destroy?: () => Promise<void> }).destroy?.().catch(() => {});
         return;
       }
+      const targetAnchor = Math.max(1, Math.min(initialJumpPage || 1, doc.numPages));
+      if (targetAnchor > 1) {
+        programmaticScrollUntilRef.current = Date.now() + 800;
+      }
+      setDocGeneration((g) => g + 1);
+      setRenderAnchorPage(targetAnchor);
       setPdfDoc(doc);
       setNumPages(doc.numPages);
-      setRenderAnchorPage(Math.min(initialJumpPage || 1, doc.numPages));
       onLoadedDoc(doc.numPages, doc);
     }
 
     load().catch((err) => {
       logFailure('PDF load', err);
+      if (!cancelled) {
+        setLoadError((err as Error)?.message || 'Failed to open this PDF file.');
+      }
     });
 
     return () => {
@@ -509,7 +568,7 @@ export default function PdfViewer({
     scrollToPageRef.current = (pageNum: number) => {
       const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
       setRenderAnchorPage(clamped);
-      programmaticScrollUntilRef.current = Date.now() + 450;
+      programmaticScrollUntilRef.current = Date.now() + 600;
       const target = pageRefs.current.get(clamped);
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -517,19 +576,31 @@ export default function PdfViewer({
     };
   }, [numPages, scrollToPageRef]);
 
-  // Jump once on initial load if restoring lastPage > 1
+  // Jump once on initial load if restoring lastPage > 1, or reset scroll to top on page 1
   useEffect(() => {
-    if (numPages > 0 && initialJumpPage > 1) {
+    if (!pdfDoc || numPages === 0 || jumpedDocRef.current === pdfDoc) return;
+    jumpedDocRef.current = pdfDoc;
+    if (initialJumpPage > 1) {
+      const targetPage = Math.min(initialJumpPage, numPages);
+      programmaticScrollUntilRef.current = Date.now() + 800;
       const timer = setTimeout(() => {
-        scrollToPageRef.current?.(Math.min(initialJumpPage, numPages));
-      }, 90);
+        setRenderAnchorPage(targetPage);
+        const target = pageRefs.current.get(targetPage);
+        if (target) {
+          target.scrollIntoView({ behavior: 'auto', block: 'start' });
+        }
+      }, 60);
       return () => clearTimeout(timer);
     }
-  }, [numPages]);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [pdfDoc, numPages, initialJumpPage]);
 
   const computeClosestPage = useCallback(() => {
     const container = scrollRef.current;
     if (!container || numPages === 0) return;
+    if (Date.now() <= programmaticScrollUntilRef.current) return;
 
     // Binary search over ordered page elements instead of O(N) full reflow scan
     const targetY = container.scrollTop + 40;
@@ -555,9 +626,7 @@ export default function PdfViewer({
     }
 
     setRenderAnchorPage(bestPage);
-    if (Date.now() > programmaticScrollUntilRef.current) {
-      onPageChange(bestPage);
-    }
+    onPageChange(bestPage);
   }, [numPages, onPageChange]);
 
   const handleScroll = useCallback(() => {
@@ -727,13 +796,25 @@ export default function PdfViewer({
         className={`pdf-scroll ${snipMode ? 'snip-cursor' : ''}`}
         onScroll={handleScroll}
       >
-        {pdfDoc &&
+        {loadError ? (
+          <div className="pdf-load-error">
+            <AlertCircle size={24} />
+            <div>
+              <strong>Unable to display this PDF</strong>
+              <p>{loadError}</p>
+            </div>
+            <button className="btn btn-primary" onClick={onOpenFileDialog}>
+              <FileUp size={15} /> Re-open PDF file
+            </button>
+          </div>
+        ) : (
+          pdfDoc &&
           Array.from({ length: numPages }, (_, idx) => {
             const pageNum = idx + 1;
             const inWindow = Math.abs(pageNum - renderAnchorPage) <= 2;
             return (
               <PdfPage
-                key={pageNum}
+                key={`${docGeneration}-${pageNum}`}
                 pdfDoc={pdfDoc}
                 pageNumber={pageNum}
                 scale={scale}
@@ -748,7 +829,8 @@ export default function PdfViewer({
                 registerPageRef={registerPageRef}
               />
             );
-          })}
+          })
+        )}
       </div>
     </div>
   );

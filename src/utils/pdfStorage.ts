@@ -33,6 +33,7 @@ export async function savePdfBytesToDb(
   fileSize: number,
   bytes: Uint8Array
 ): Promise<void> {
+  if (!filePath || !bytes || bytes.byteLength === 0) return;
   try {
     const db = await openPdfDb();
     const copy = bytes.slice().buffer;
@@ -67,10 +68,18 @@ export async function loadPdfBytesFromDb(
     });
     db.close();
     if (!record || !record.bytes) return null;
+    const raw: unknown = record.bytes;
+    let uint8: Uint8Array | null = null;
+    if (raw instanceof ArrayBuffer) {
+      uint8 = new Uint8Array(raw);
+    } else if (ArrayBuffer.isView(raw)) {
+      uint8 = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    }
+    if (!uint8 || uint8.byteLength === 0) return null;
     return {
-      bytes: new Uint8Array(record.bytes),
+      bytes: uint8,
       fileName: record.fileName,
-      fileSize: record.fileSize
+      fileSize: record.fileSize || uint8.byteLength
     };
   } catch {
     return null;

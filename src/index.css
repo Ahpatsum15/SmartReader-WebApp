@@ -2351,11 +2351,35 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
+  padding: 20px;
   background: #f3f5f9;
   color: #64748b;
   font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.02em;
+}
+
+.pdf-load-error {
+  margin: auto;
+  max-width: 420px;
+  padding: 28px 24px;
+  border-radius: 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.pdf-load-error p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .toc-header-row {

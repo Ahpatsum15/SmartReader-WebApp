@@ -1,6 +1,7 @@
 // server.ts
 import "dotenv/config";
 import express from "express";
+import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { execFile } from "child_process";
@@ -271,16 +272,192 @@ function extractVariables(expr) {
   const tokens = expr.match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
   return Array.from(new Set(tokens.filter((t) => !KNOWN_FUNCS.has(t)))).sort();
 }
-function compileSafeEvaluator(expr, vars) {
+var MATH_FN_MAP = {
+  sin: Math.sin,
+  cos: Math.cos,
+  tan: Math.tan,
+  asin: Math.asin,
+  acos: Math.acos,
+  atan: Math.atan,
+  sinh: Math.sinh,
+  cosh: Math.cosh,
+  tanh: Math.tanh,
+  exp: Math.exp,
+  log: Math.log,
+  sqrt: Math.sqrt,
+  abs: Math.abs,
+  pow: Math.pow,
+  min: Math.min,
+  max: Math.max
+};
+var MATH_CONST_MAP = {
+  pi: Math.PI,
+  e: Math.E
+};
+function tokenizeMathExpr(expr) {
+  if (!expr || expr.length > 1e3) return null;
   const sanitized = expr.replace(/\s+/g, "");
-  if (!/^[a-zA-Z0-9_+\-*/().,**]+$/.test(sanitized)) return null;
-  if (/\b(?:window|document|globalThis|Function|eval|process|require|import|fetch)\b/.test(expr)) return null;
+  if (!/^[a-zA-Z0-9_+\-*/().,]+$/.test(sanitized)) return null;
+  if (/(?:^|[^\d])\.|\.(?:[^\d]|$)/.test(sanitized)) return null;
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      let end = i;
+      let dots = 0;
+      while (end < expr.length && (expr[end] >= "0" && expr[end] <= "9" || expr[end] === ".")) {
+        if (expr[end] === ".") dots++;
+        if (dots > 1) return null;
+        end++;
+      }
+      const num = Number(expr.slice(i, end));
+      if (!Number.isFinite(num)) return null;
+      tokens.push({ type: "num", value: num });
+      i = end;
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let end = i;
+      while (end < expr.length && /[a-zA-Z0-9_]/.test(expr[end])) end++;
+      const id = expr.slice(i, end);
+      if (id.startsWith("__")) return null;
+      tokens.push({ type: "id", value: id });
+      i = end;
+      continue;
+    }
+    if (ch === "*" && expr[i + 1] === "*") {
+      tokens.push({ type: "op", value: "**" });
+      i += 2;
+      continue;
+    }
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/") {
+      tokens.push({ type: "op", value: ch });
+      i++;
+      continue;
+    }
+    if (ch === "(" || ch === ")") {
+      tokens.push({ type: "paren", value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ",") {
+      tokens.push({ type: "comma" });
+      i++;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+function compileSafeEvaluator(expr, _vars) {
+  const tokens = tokenizeMathExpr(expr);
+  if (!tokens || tokens.length === 0) return null;
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+  function parseExpression() {
+    let left = parseTerm();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== "op" || tok.value !== "+" && tok.value !== "-") break;
+      consume();
+      const right = parseTerm();
+      const prev = left;
+      left = tok.value === "+" ? (s) => prev(s) + right(s) : (s) => prev(s) - right(s);
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parseUnary();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== "op" || tok.value !== "*" && tok.value !== "/") break;
+      consume();
+      const right = parseUnary();
+      const prev = left;
+      left = tok.value === "*" ? (s) => prev(s) * right(s) : (s) => prev(s) / right(s);
+    }
+    return left;
+  }
+  function parseUnary() {
+    const tok = peek();
+    if (tok && tok.type === "op" && (tok.value === "+" || tok.value === "-")) {
+      consume();
+      const inner = parseUnary();
+      return tok.value === "-" ? (s) => -inner(s) : inner;
+    }
+    return parsePower();
+  }
+  function parsePower() {
+    const base = parsePrimary();
+    const tok = peek();
+    if (tok && tok.type === "op" && tok.value === "**") {
+      consume();
+      const exponent = parseUnary();
+      return (s) => Math.pow(base(s), exponent(s));
+    }
+    return base;
+  }
+  function parsePrimary() {
+    const tok = peek();
+    if (!tok) throw new Error("Unexpected end of expression");
+    if (tok.type === "num") {
+      consume();
+      return () => tok.value;
+    }
+    if (tok.type === "paren" && tok.value === "(") {
+      consume();
+      const inner = parseExpression();
+      const close = consume();
+      if (!close || close.type !== "paren" || close.value !== ")") {
+        throw new Error("Missing closing parenthesis");
+      }
+      return inner;
+    }
+    if (tok.type === "id") {
+      consume();
+      const name = tok.value;
+      const nextTok = peek();
+      if (nextTok && nextTok.type === "paren" && nextTok.value === "(") {
+        const fn = MATH_FN_MAP[name];
+        if (!fn) throw new Error(`Unsupported function: ${name}`);
+        consume();
+        const args = [];
+        const maybeClose = peek();
+        if (!(maybeClose && maybeClose.type === "paren" && maybeClose.value === ")")) {
+          args.push(parseExpression());
+          while (peek()?.type === "comma") {
+            consume();
+            args.push(parseExpression());
+          }
+        }
+        const close = consume();
+        if (!close || close.type !== "paren" || close.value !== ")") {
+          throw new Error("Missing closing parenthesis in function call");
+        }
+        if (args.length === 0) throw new Error("Function requires at least one argument");
+        return (s) => fn(...args.map((a) => a(s)));
+      }
+      if (Object.prototype.hasOwnProperty.call(MATH_CONST_MAP, name)) {
+        const c = MATH_CONST_MAP[name];
+        return () => c;
+      }
+      return (s) => {
+        if (!Object.prototype.hasOwnProperty.call(s, name)) return Number.NaN;
+        return Number(s[name]);
+      };
+    }
+    throw new Error("Unexpected token");
+  }
   try {
-    const mathPrelude = "const { sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, log, sqrt, abs, pow, min, max, PI: pi, E: e } = Math;\n";
-    const destructure = vars.length > 0 ? `const { ${vars.join(", ")} } = scope;
-` : "";
-    const fn = new Function("scope", `${mathPrelude}${destructure}return (${expr});`);
-    return fn;
+    const ast = parseExpression();
+    if (pos !== tokens.length) return null;
+    return ast;
   } catch {
     return null;
   }
@@ -394,16 +571,16 @@ function verifyEquationLocally(rawExpr, substitutions) {
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var PORT = Number(process.env.PORT) || 3e3;
-function getGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
+function getGeminiClient(clientApiKey) {
+  const apiKey = clientApiKey || process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured in environment secrets.");
+    throw new Error("Gemini API key is required. Please enter your Gemini API Key in Settings (Tools -> Settings) to use your own credits.");
   }
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
-        "User-Agent": "aistudio-build"
+        "User-Agent": "smart-reader"
       }
     }
   });
@@ -411,9 +588,24 @@ function getGeminiClient() {
 function isLocalLoopbackUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
-    return (u.protocol === "http:" || u.protocol === "https:") && ["localhost", "127.0.0.1", "::1"].includes(u.hostname.toLowerCase());
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return (u.protocol === "http:" || u.protocol === "https:") && ["localhost", "127.0.0.1", "::1"].includes(host);
   } catch {
     return false;
+  }
+}
+function isBlockedInternalTarget(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return true;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (isLocalLoopbackUrl(rawUrl)) return false;
+    if (host === "0.0.0.0" || host === "metadata.google.internal" || host.endsWith(".internal") || host.startsWith("169.254.") || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
   }
 }
 function buildSampleScientificPdf() {
@@ -646,12 +838,85 @@ async function startServer() {
         }
       );
       const history = Array.isArray(payload.history) ? payload.history : [];
+      const pCfg = payload.providers?.[provider] || {};
+      const clientApiKey = pCfg.apiKey || payload.apiKey;
+      if (provider === "openai") {
+        if (privacy.processingMode === "local-only" || privacy.allowCloudRequests !== true) {
+          return res.status(403).json({ ok: false, error: "Cloud AI requests are disabled in Privacy settings." });
+        }
+        if (!clientApiKey) {
+          return res.status(400).json({ ok: false, error: "OpenAI API key is required. Please enter it in AI Settings." });
+        }
+        const messages = [{ role: "system", content: systemPrompt }];
+        for (const msg of history) {
+          const txt = msg.role === "assistant" ? msg.text || "" : buildUserText(msg);
+          messages.push({ role: msg.role === "assistant" ? "assistant" : "user", content: txt });
+        }
+        messages.push({ role: "user", content: buildUserText(payload) });
+        const upstream = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${clientApiKey}`
+          },
+          body: JSON.stringify({ model: model || "gpt-4o", messages })
+        });
+        const data = await upstream.json();
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `OpenAI API error (${upstream.status})` });
+        }
+        const answer2 = data?.choices?.[0]?.message?.content?.trim() || "No response returned.";
+        return res.json({ answer: answer2, provider, model, sources: payload.retrievedPassages || [] });
+      }
+      if (provider === "anthropic") {
+        if (privacy.processingMode === "local-only" || privacy.allowCloudRequests !== true) {
+          return res.status(403).json({ ok: false, error: "Cloud AI requests are disabled in Privacy settings." });
+        }
+        if (!clientApiKey) {
+          return res.status(400).json({ ok: false, error: "Anthropic API key is required. Please enter it in AI Settings." });
+        }
+        const messages = [];
+        for (const msg of history) {
+          const role = msg.role === "assistant" ? "assistant" : "user";
+          const txt = msg.role === "assistant" ? msg.text || "" : buildUserText(msg);
+          messages.push({ role, content: txt });
+        }
+        messages.push({ role: "user", content: buildUserText(payload) });
+        const upstream = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": clientApiKey,
+            "anthropic-version": "2023-06-01"
+          },
+          body: JSON.stringify({
+            model: model || "claude-3-5-sonnet-20241022",
+            max_tokens: 4096,
+            system: systemPrompt,
+            messages
+          })
+        });
+        const data = await upstream.json();
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `Anthropic API error (${upstream.status})` });
+        }
+        const answer2 = data?.content?.[0]?.text?.trim() || "No response returned.";
+        return res.json({ answer: answer2, provider, model, sources: payload.retrievedPassages || [] });
+      }
       if (provider === "ollama" || provider === "custom") {
         const baseUrl = String(
           payload.baseUrl || (provider === "ollama" ? "http://localhost:11434/v1" : "http://localhost:8000/v1")
         ).replace(/\/$/, "");
-        if (privacy.processingMode === "local-only" && !isLocalLoopbackUrl(baseUrl)) {
-          return res.status(403).json({ ok: false, error: "Local-only mode requires a localhost/loopback endpoint." });
+        if (!isLocalLoopbackUrl(baseUrl)) {
+          if (privacy.processingMode === "local-only" || privacy.allowCloudRequests !== true) {
+            return res.status(403).json({
+              ok: false,
+              error: "Non-loopback endpoint URLs require Cloud & Local mode with allowCloudRequests explicitly enabled."
+            });
+          }
+          if (isBlockedInternalTarget(baseUrl)) {
+            return res.status(403).json({ ok: false, error: "Endpoint URL targets a restricted internal network address." });
+          }
         }
         const messages = [{ role: "system", content: systemPrompt }];
         const toOpenAIContent = (msg, isCurrent = false) => {
@@ -670,7 +935,7 @@ async function startServer() {
         messages.push({ role: "user", content: toOpenAIContent(payload, true) });
         const upstream = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...clientApiKey ? { "Authorization": `Bearer ${clientApiKey}` } : {} },
           body: JSON.stringify({ model, messages })
         });
         const data = await upstream.json();
@@ -683,7 +948,7 @@ async function startServer() {
       if (privacy.processingMode === "local-only" || privacy.allowCloudRequests === false) {
         return res.status(403).json({ ok: false, error: "Cloud AI requests are disabled in Privacy settings." });
       }
-      const ai = getGeminiClient();
+      const ai = getGeminiClient(clientApiKey);
       const contents = [];
       for (const msg of history) {
         const parts = [];
@@ -729,14 +994,91 @@ async function startServer() {
       });
     } catch (err) {
       const message = err?.message || "AI request failed.";
-      const status = message.includes("GEMINI_API_KEY") ? 500 : 502;
+      const status = message.includes("API key") ? 400 : 502;
       return res.status(status).json({ ok: false, error: message });
     }
   });
+  app.post("/api/ai/verify-paper", async (req, res) => {
+    try {
+      const { provider = "gemini", model, providers, apiKey, textExcerpt, privacy = {}, baseUrl } = req.body || {};
+      if (privacy.providerPermissions?.[provider] === false) {
+        return res.status(403).json({ ok: false, error: `The ${provider} provider is disabled in Privacy settings.` });
+      }
+      if (provider !== "ollama" && provider !== "custom") {
+        if (privacy.processingMode === "local-only" || privacy.allowCloudRequests !== true) {
+          return res.status(403).json({ ok: false, error: "Cloud AI requests require allowCloudRequests enabled in Privacy settings." });
+        }
+      } else {
+        const targetBase = String(baseUrl || providers?.[provider]?.baseUrl || (provider === "ollama" ? "http://localhost:11434/v1" : "http://localhost:8000/v1")).replace(/\/$/, "");
+        if (!isLocalLoopbackUrl(targetBase)) {
+          if (privacy.processingMode === "local-only" || privacy.allowCloudRequests !== true || isBlockedInternalTarget(targetBase)) {
+            return res.status(403).json({ ok: false, error: "Non-loopback endpoint URL is disallowed." });
+          }
+        }
+      }
+      const pCfg = providers?.[provider] || {};
+      const key = apiKey || pCfg.apiKey;
+      const activeModel = model || (provider === "gemini" ? "gemini-4-hydrogen" : provider === "openai" ? "gpt-4o" : provider === "anthropic" ? "claude-3-5-sonnet-20241022" : "llama3.2-vision");
+      const prompt = `Analyze the following academic paper text excerpt (title, abstract, and references/headers). Extract and return strictly a JSON object with keys:
+- "title": string (verified accurate paper title)
+- "authors": string (comma separated authors list)
+- "references": array of strings (verified list of references)
+- "doi": string or null
+
+Text excerpt:
+${textExcerpt || ""}`;
+      if (provider === "openai") {
+        if (!key) return res.status(400).json({ ok: false, error: "OpenAI API key required." });
+        const up = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${key}` },
+          body: JSON.stringify({
+            model: activeModel,
+            messages: [{ role: "user", content: prompt }],
+            response_format: { type: "json_object" }
+          })
+        });
+        const d = await up.json();
+        const content = d?.choices?.[0]?.message?.content || "{}";
+        return res.json({ ok: true, result: JSON.parse(content) });
+      }
+      if (provider === "anthropic") {
+        if (!key) return res.status(400).json({ ok: false, error: "Anthropic API key required." });
+        const up = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+          body: JSON.stringify({
+            model: activeModel,
+            max_tokens: 2048,
+            messages: [{ role: "user", content: prompt }]
+          })
+        });
+        const d = await up.json();
+        const text = d?.content?.[0]?.text || "{}";
+        const match = text.match(/\{[\s\S]*\}/);
+        const parsed2 = match ? JSON.parse(match[0]) : {};
+        return res.json({ ok: true, result: parsed2 });
+      }
+      const ai = getGeminiClient(key);
+      const resp = await ai.models.generateContent({
+        model: activeModel.startsWith("gemini-") ? activeModel : "gemini-4-hydrogen",
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        config: { responseMimeType: "application/json" }
+      });
+      const parsed = JSON.parse(resp.text || "{}");
+      return res.json({ ok: true, result: parsed });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || "Verification failed" });
+    }
+  });
+  const httpServer = http.createServer(app);
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : { server: httpServer }
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);
@@ -747,7 +1089,7 @@ async function startServer() {
       res.sendFile(path.join(distDir, "index.html"));
     });
   }
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Smart Reader server listening on http://localhost:${PORT}`);
   });
 }

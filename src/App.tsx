@@ -478,6 +478,10 @@ export default function App() {
           if (!firstDoc) firstDoc = { path: nativePath, name: file.name, bytes: new Uint8Array(), size: file.size };
         } else {
           const buf = new Uint8Array(await file.arrayBuffer());
+          if (buf.byteLength === 0) {
+            showToast(`"${file.name}" is empty (0 bytes) and cannot be opened.`);
+            continue;
+          }
           const virtualPath = `web://${file.name}::${file.size}`;
           docBytesCacheRef.current.set(virtualPath, { bytes: buf, fileName: file.name, fileSize: file.size });
           savePdfBytesToDb(virtualPath, file.name, file.size, buf);
