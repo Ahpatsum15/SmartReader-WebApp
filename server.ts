@@ -1,0 +1,524 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { execFile } from 'child_process';
+import fs from 'fs';
+import { GoogleGenAI } from '@google/genai';
+import { buildSystemPrompt, buildUserText } from './src/utils/promptBuilder';
+import { verifyEquationLocally } from './src/utils/mathEngine';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+
+function getGeminiClient(clientApiKey?: string): GoogleGenAI {
+  const apiKey = clientApiKey || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('Gemini API key is required. Please enter your Gemini API Key in Settings (Tools -> Settings) to use your own credits.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'smart-reader'
+      }
+    }
+  });
+}
+
+function isLocalLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return (
+      (u.protocol === 'http:' || u.protocol === 'https:') &&
+      ['localhost', '127.0.0.1', '::1'].includes(u.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildSampleScientificPdf(): Buffer {
+  // Build a clean, valid 3-page PDF with real font sizes, multi-line title, bookmarks/TOC, equations, and references
+  const escapePdf = (s: string) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+
+  const page1Stream = [
+    'BT',
+    '/F1 9 Tf 1 0 0 1 72 758 Tm (arXiv:2501.04192v2 [cs.LG] Preprint - Under Review) Tj',
+    '/F2 19 Tf 1 0 0 1 72 720 Tm (Adaptive Attention Scaling for Long-Context) Tj',
+    '/F2 19 Tf 1 0 0 1 72 698 Tm (Scientific Document Understanding) Tj',
+    '/F1 11 Tf 1 0 0 1 72 672 Tm (Elena Vance, Marcus Chen, Priya Ramanathan) Tj',
+    '/F2 12 Tf 1 0 0 1 72 640 Tm (Abstract) Tj',
+    '/F1 10 Tf 1 0 0 1 72 622 Tm (We present Adaptive Attention Scaling \\(AAS\\), a lightweight mechanism for) Tj',
+    '/F1 10 Tf 1 0 0 1 72 608 Tm (processing multi-column academic manuscripts with linear memory growth.) Tj',
+    '/F1 10 Tf 1 0 0 1 72 594 Tm (Across 4 benchmark suites, AAS lowers memory overhead by 62%.) Tj',
+    '/F2 13 Tf 1 0 0 1 72 556 Tm (1. Introduction) Tj',
+    '/F1 10 Tf 1 0 0 1 72 538 Tm (Reading long scientific papers requires rapid navigation across dense) Tj',
+    '/F1 10 Tf 1 0 0 1 72 524 Tm (mathematical derivations, multi-column layouts, and cross-referenced) Tj',
+    '/F1 10 Tf 1 0 0 1 72 510 Tm (figures. Standard viewers often misidentify headers as titles.) Tj',
+    '/F2 11 Tf 1 0 0 1 72 478 Tm (1.1. Motivation and Contributions) Tj',
+    '/F1 10 Tf 1 0 0 1 72 460 Tm (Our contributions are three-fold: structure-aware chunking, normalized) Tj',
+    '/F1 10 Tf 1 0 0 1 72 446 Tm (spectral attention weights, and fast table-of-contents recovery.) Tj',
+    'ET'
+  ].join('\n');
+
+  const page2Stream = [
+    'BT',
+    '/F2 13 Tf 1 0 0 1 72 740 Tm (2. Mathematical Formulation) Tj',
+    '/F1 10 Tf 1 0 0 1 72 720 Tm (Given query matrix Q and key matrix K, the scaled attention weight is:) Tj',
+    '/F1 11 Tf 1 0 0 1 92 694 Tm (A\\(Q, K\\) = softmax\\(Q * K^T / sqrt\\(d_k\\)\\)                    \\(1\\)) Tj',
+    '/F2 11 Tf 1 0 0 1 72 662 Tm (Theorem 1 \\(Variance Normalization\\):) Tj',
+    '/F1 10 Tf 1 0 0 1 72 646 Tm (If entries of Q and K have zero mean and unit variance, then) Tj',
+    '/F1 10 Tf 1 0 0 1 72 632 Tm (Var\\(q^T k / sqrt\\(d_k\\)\\) = 1 for all embedding dimensions d_k >= 1.) Tj',
+    '/F2 13 Tf 1 0 0 1 72 590 Tm (3. Experimental Evaluation) Tj',
+    '/F1 10 Tf 1 0 0 1 72 572 Tm (Figure 1: Scaling latency across 10 to 200 PDF pages on Windows, macOS, and Linux.) Tj',
+    '/F1 10 Tf 1 0 0 1 72 554 Tm (As shown in Figure 1, windowed page rendering keeps GPU memory flat.) Tj',
+    'ET'
+  ].join('\n');
+
+  const page3Stream = [
+    'BT',
+    '/F2 13 Tf 1 0 0 1 72 740 Tm (4. Conclusion) Tj',
+    '/F1 10 Tf 1 0 0 1 72 720 Tm (Adaptive Attention Scaling enables instant cross-platform paper analysis) Tj',
+    '/F1 10 Tf 1 0 0 1 72 706 Tm (without external system binaries.) Tj',
+    '/F2 13 Tf 1 0 0 1 72 666 Tm (References) Tj',
+    '/F1 10 Tf 1 0 0 1 72 646 Tm ([1] Vaswani et al. Attention Is All You Need. NeurIPS, 2017.) Tj',
+    '/F1 10 Tf 1 0 0 1 72 630 Tm ([2] Robertson and Zaragoza. The Probabilistic Relevance Framework: BM25. 2009.) Tj',
+    'ET'
+  ].join('\n');
+
+  // Construct PDF objects manually with exact byte offsets for xref
+  const objects: string[] = [];
+  // 1: Catalog, 2: Pages, 3: F1 Helvetica, 4: F2 Helvetica-Bold, 5..7: Pages, 8..10: Streams, 11..16: Outlines
+  objects.push('<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R >>');
+  objects.push('<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>');
+  objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 9 0 R >>');
+  objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>');
+  objects.push(`<< /Length ${Buffer.byteLength(page1Stream)} >>\nstream\n${page1Stream}\nendstream`);
+  objects.push(`<< /Length ${Buffer.byteLength(page2Stream)} >>\nstream\n${page2Stream}\nendstream`);
+  objects.push(`<< /Length ${Buffer.byteLength(page3Stream)} >>\nstream\n${page3Stream}\nendstream`);
+  // Outlines (11: root, 12: 1. Intro, 13: 1.1 Motivation, 14: 2. Math, 15: 3. Eval, 16: 4. Conclusion)
+  objects.push('<< /Type /Outlines /First 12 0 R /Last 16 0 R /Count 5 >>');
+  objects.push(`<< /Title (${escapePdf('1. Introduction')}) /Parent 11 0 R /Next 14 0 R /First 13 0 R /Last 13 0 R /Count 1 /Dest [5 0 R /XYZ 0 570 0] >>`);
+  objects.push(`<< /Title (${escapePdf('1.1. Motivation and Contributions')}) /Parent 12 0 R /Dest [5 0 R /XYZ 0 490 0] >>`);
+  objects.push(`<< /Title (${escapePdf('2. Mathematical Formulation')}) /Parent 11 0 R /Prev 12 0 R /Next 15 0 R /Dest [6 0 R /XYZ 0 750 0] >>`);
+  objects.push(`<< /Title (${escapePdf('3. Experimental Evaluation')}) /Parent 11 0 R /Prev 14 0 R /Next 16 0 R /Dest [6 0 R /XYZ 0 600 0] >>`);
+  objects.push(`<< /Title (${escapePdf('4. Conclusion & References')}) /Parent 11 0 R /Prev 15 0 R /Dest [7 0 R /XYZ 0 750 0] >>`);
+
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [0];
+  objects.forEach((body, idx) => {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    pdf += `${idx + 1} 0 obj\n${body}\nendobj\n`;
+  });
+
+  const xrefPos = Buffer.byteLength(pdf, 'utf8');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(pdf, 'utf8');
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, platform: process.platform });
+  });
+
+  app.get('/api/sample-paper', (_req, res) => {
+    const pdfBuffer = buildSampleScientificPdf();
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="Adaptive_Attention_Scaling.pdf"');
+    res.send(pdfBuffer);
+  });
+
+  app.get('/api/crossref/verify', async (req, res) => {
+    const doi = String(req.query.doi || '').trim();
+    if (!doi) return res.status(400).json({ ok: false, error: 'Missing doi' });
+    try {
+      const response = await fetch(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, {
+        headers: { 'User-Agent': 'SmartReader/1.1' },
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!response.ok) return res.json({ ok: true, verification: null });
+      const data = (await response.json()) as any;
+      const work = data?.message;
+      const verifiedTitle = Array.isArray(work?.title) ? work.title[0] : '';
+      if (!verifiedTitle) return res.json({ ok: true, verification: null });
+      return res.json({
+        ok: true,
+        verification: {
+          source: 'Crossref',
+          doi,
+          title: verifiedTitle,
+          authors: (work.author || [])
+            .slice(0, 8)
+            .map((a: any) => [a.given, a.family].filter(Boolean).join(' '))
+            .filter(Boolean),
+          year: work.published?.['date-parts']?.[0]?.[0] || null
+        }
+      });
+    } catch {
+      return res.json({ ok: true, verification: null });
+    }
+  });
+
+  app.post('/api/math/verify', async (req, res) => {
+    const { expr, substitutions } = req.body || {};
+    if (!expr || typeof expr !== 'string') {
+      return res.status(400).json({ ok: false, error: 'Missing math expression' });
+    }
+
+    // Try Python SymPy if available locally, otherwise use fast JS symbolic/numeric verifier
+    const mathScript = path.join(__dirname, 'python', 'math_and_figure.py');
+    if (fs.existsSync(mathScript)) {
+      const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+      try {
+        const pyResult = await new Promise<any>((resolve, reject) => {
+          execFile(
+            pyBin,
+            [mathScript, 'verify-eq', expr, substitutions ? JSON.stringify(substitutions) : ''],
+            { timeout: 3000 },
+            (err, stdout) => {
+              if (err || !stdout) return reject(err || new Error('No output'));
+              try {
+                const parsed = JSON.parse(stdout);
+                if (parsed?.ok && parsed.verificationType !== 'unparsed') resolve(parsed);
+                else reject(new Error('Fallback'));
+              } catch {
+                reject(new Error('Invalid JSON'));
+              }
+            }
+          );
+        });
+        return res.json(pyResult);
+      } catch {
+        // seamlessly fallback to JS evaluator
+      }
+    }
+
+    return res.json(verifyEquationLocally(expr, substitutions));
+  });
+
+  app.post('/api/zotero/web', async (req, res) => {
+    const { userId, apiKey, limit = 50 } = req.body || {};
+    if (!userId || !apiKey) {
+      return res.status(400).json({ ok: false, error: 'Zotero User ID and API Key are required.' });
+    }
+    try {
+      const url = `https://api.zotero.org/users/${encodeURIComponent(userId)}/items/top?limit=${Number(limit) || 50}&format=json`;
+      const response = await fetch(url, {
+        headers: { 'Zotero-API-Key': String(apiKey), 'Zotero-API-Version': '3' }
+      });
+      if (!response.ok) {
+        return res.status(response.status).json({ ok: false, error: `Zotero Web API error (${response.status})` });
+      }
+      const rawItems = (await response.json()) as any[];
+      const items = rawItems.map((it) => {
+        const d = it.data || {};
+        const creators = (d.creators || [])
+          .map((c: any) => [c.firstName, c.lastName].filter(Boolean).join(' ') || c.name)
+          .filter(Boolean)
+          .join(', ');
+        return {
+          key: d.key,
+          title: d.title || 'Untitled',
+          authors: creators,
+          year: (d.date || '').slice(0, 4),
+          itemType: d.itemType,
+          doi: d.DOI || '',
+          abstract: d.abstractNote || '',
+          tags: (d.tags || []).map((t: any) => t.tag),
+          pdfPath: null,
+          missingAttachment: true
+        };
+      });
+      return res.json({ ok: true, source: 'web_api', collections: [], items });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Zotero fetch failed' });
+    }
+  });
+
+  app.post('/api/ai/ask', async (req, res) => {
+    try {
+      const payload = req.body || {};
+      const provider = String(payload.provider || 'gemini');
+      const model = String(payload.model || (provider === 'gemini' ? 'gemini-4-hydrogen' : 'llama3.2-vision'));
+      const privacy = payload.privacy || {};
+
+      if (privacy.providerPermissions?.[provider] === false) {
+        return res.status(403).json({ ok: false, error: `The ${provider} provider is disabled in Privacy settings.` });
+      }
+
+      const modeId = payload.mode || 'general';
+      const depthId = payload.depth || 'balanced';
+      const hasImage = Boolean(payload.imageBase64);
+      const systemPrompt = buildSystemPrompt(
+        payload.systemPrompt || 'You are an expert academic paper reading assistant.',
+        modeId,
+        depthId,
+        {
+          hasImage,
+          socraticDifficulty: payload.socraticDifficulty,
+          socraticHintLevel: payload.socraticHintLevel,
+          socraticAction: payload.socraticAction,
+          socraticHasResponse: payload.socraticHasResponse,
+          isMathematicalProof: /\b(proof|prove|theorem|lemma|derive|derivation)\b/i.test(
+            `${payload.prompt || ''} ${payload.quoteText || ''}`
+          )
+        }
+      );
+
+      const history = Array.isArray(payload.history) ? payload.history : [];
+      const pCfg = payload.providers?.[provider] || {};
+      const clientApiKey = pCfg.apiKey || payload.apiKey;
+
+      if (provider === 'openai') {
+        if (!clientApiKey) {
+          return res.status(400).json({ ok: false, error: 'OpenAI API key is required. Please enter it in AI Settings.' });
+        }
+        const messages: any[] = [{ role: 'system', content: systemPrompt }];
+        for (const msg of history) {
+          const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
+          messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: txt });
+        }
+        messages.push({ role: 'user', content: buildUserText(payload) });
+        const upstream = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${clientApiKey}`
+          },
+          body: JSON.stringify({ model: model || 'gpt-4o', messages })
+        });
+        const data = (await upstream.json()) as any;
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `OpenAI API error (${upstream.status})` });
+        }
+        const answer = data?.choices?.[0]?.message?.content?.trim() || 'No response returned.';
+        return res.json({ answer, provider, model, sources: payload.retrievedPassages || [] });
+      }
+
+      if (provider === 'anthropic') {
+        if (!clientApiKey) {
+          return res.status(400).json({ ok: false, error: 'Anthropic API key is required. Please enter it in AI Settings.' });
+        }
+        const messages: any[] = [];
+        for (const msg of history) {
+          const role = msg.role === 'assistant' ? 'assistant' : 'user';
+          const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
+          messages.push({ role, content: txt });
+        }
+        messages.push({ role: 'user', content: buildUserText(payload) });
+        const upstream = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': clientApiKey,
+            'anthropic-version': '2023-06-01'
+          },
+          body: JSON.stringify({
+            model: model || 'claude-3-5-sonnet-20241022',
+            max_tokens: 4096,
+            system: systemPrompt,
+            messages
+          })
+        });
+        const data = (await upstream.json()) as any;
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `Anthropic API error (${upstream.status})` });
+        }
+        const answer = data?.content?.[0]?.text?.trim() || 'No response returned.';
+        return res.json({ answer, provider, model, sources: payload.retrievedPassages || [] });
+      }
+
+      if (provider === 'ollama' || provider === 'custom') {
+        const baseUrl = String(
+          payload.baseUrl || (provider === 'ollama' ? 'http://localhost:11434/v1' : 'http://localhost:8000/v1')
+        ).replace(/\/$/, '');
+        if (privacy.processingMode === 'local-only' && !isLocalLoopbackUrl(baseUrl)) {
+          return res.status(403).json({ ok: false, error: 'Local-only mode requires a localhost/loopback endpoint.' });
+        }
+        const messages: any[] = [{ role: 'system', content: systemPrompt }];
+        const toOpenAIContent = (msg: any, isCurrent = false) => {
+          const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
+          if (msg.imageBase64 && (msg.role === 'user' || isCurrent)) {
+            return [
+              { type: 'text', text: txt },
+              { type: 'image_url', image_url: { url: msg.imageBase64 } }
+            ];
+          }
+          return txt;
+        };
+        for (const msg of history) {
+          messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: toOpenAIContent(msg) });
+        }
+        messages.push({ role: 'user', content: toOpenAIContent(payload, true) });
+        const upstream = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(clientApiKey ? { 'Authorization': `Bearer ${clientApiKey}` } : {}) },
+          body: JSON.stringify({ model, messages })
+        });
+        const data = (await upstream.json()) as any;
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `Endpoint error (${upstream.status})` });
+        }
+        const answer = data?.choices?.[0]?.message?.content?.trim() || 'No response returned.';
+        return res.json({ answer, provider, model, sources: payload.retrievedPassages || [] });
+      }
+
+      // Cloud Gemini via @google/genai
+      if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests === false) {
+        return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
+      }
+
+      const ai = getGeminiClient(clientApiKey);
+      const contents: any[] = [];
+      for (const msg of history) {
+        const parts: any[] = [];
+        if (msg.imageBase64) {
+          parts.push({
+            inlineData: {
+              mimeType: 'image/png',
+              data: String(msg.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+            }
+          });
+        }
+        const txt = msg.role === 'user' ? buildUserText(msg) : msg.text || '';
+        if (txt) parts.push({ text: txt });
+        if (parts.length > 0) {
+          contents.push({ role: msg.role === 'assistant' ? 'model' : 'user', parts });
+        }
+      }
+
+      const currentParts: any[] = [];
+      if (payload.imageBase64) {
+        currentParts.push({
+          inlineData: {
+            mimeType: 'image/png',
+            data: String(payload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+          }
+        });
+      }
+      currentParts.push({ text: buildUserText(payload) });
+      contents.push({ role: 'user', parts: currentParts });
+
+      const geminiModel = model.startsWith('gemini-') ? model : 'gemini-4-hydrogen';
+      const response = await ai.models.generateContent({
+        model: geminiModel,
+        contents,
+        config: {
+          systemInstruction: systemPrompt
+        }
+      });
+
+      const answer = (response.text || '').trim() || 'No response returned.';
+      return res.json({
+        answer,
+        provider: 'gemini',
+        model: geminiModel,
+        sources: payload.retrievedPassages || []
+      });
+    } catch (err: any) {
+      const message = err?.message || 'AI request failed.';
+      const status = message.includes('API key') ? 400 : 502;
+      return res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/ai/verify-paper', async (req, res) => {
+    try {
+      const { provider = 'gemini', model, providers, apiKey, textExcerpt } = req.body || {};
+      const pCfg = providers?.[provider] || {};
+      const key = apiKey || pCfg.apiKey;
+      const activeModel = model || (provider === 'gemini' ? 'gemini-4-hydrogen' : provider === 'openai' ? 'gpt-4o' : provider === 'anthropic' ? 'claude-3-5-sonnet-20241022' : 'llama3.2-vision');
+
+      const prompt = `Analyze the following academic paper text excerpt (title, abstract, and references/headers). Extract and return strictly a JSON object with keys:
+- "title": string (verified accurate paper title)
+- "authors": string (comma separated authors list)
+- "references": array of strings (verified list of references)
+- "doi": string or null
+
+Text excerpt:
+${textExcerpt || ''}`;
+
+      if (provider === 'openai') {
+        if (!key) return res.status(400).json({ ok: false, error: 'OpenAI API key required.' });
+        const up = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+          body: JSON.stringify({
+            model: activeModel,
+            messages: [{ role: 'user', content: prompt }],
+            response_format: { type: 'json_object' }
+          })
+        });
+        const d = await up.json();
+        const content = d?.choices?.[0]?.message?.content || '{}';
+        return res.json({ ok: true, result: JSON.parse(content) });
+      }
+
+      if (provider === 'anthropic') {
+        if (!key) return res.status(400).json({ ok: false, error: 'Anthropic API key required.' });
+        const up = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({
+            model: activeModel,
+            max_tokens: 2048,
+            messages: [{ role: 'user', content: prompt }]
+          })
+        });
+        const d = await up.json();
+        const text = d?.content?.[0]?.text || '{}';
+        const match = text.match(/\{[\s\S]*\}/);
+        const parsed = match ? JSON.parse(match[0]) : {};
+        return res.json({ ok: true, result: parsed });
+      }
+
+      const ai = getGeminiClient(key);
+      const resp = await ai.models.generateContent({
+        model: activeModel.startsWith('gemini-') ? activeModel : 'gemini-4-hydrogen',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: { responseMimeType: 'application/json' }
+      });
+      const parsed = JSON.parse(resp.text || '{}');
+      return res.json({ ok: true, result: parsed });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Verification failed' });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa'
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Smart Reader server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Smart Reader server:', err);
+  process.exit(1);
+});

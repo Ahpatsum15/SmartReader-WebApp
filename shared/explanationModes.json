@@ -1,0 +1,105 @@
+{
+  "depths": [
+    {
+      "id": "concise",
+      "label": "Concise",
+      "instruction": "DEPTH: Concise. Be brief and direct. Focus on the essential core points without lengthy elaboration."
+    },
+    {
+      "id": "balanced",
+      "label": "Balanced",
+      "instruction": "DEPTH: Balanced. Provide a clear, well-structured explanation with sufficient detail for a researcher."
+    },
+    {
+      "id": "deep",
+      "label": "Deep / Rigorous",
+      "instruction": "DEPTH: Deep and rigorous. Be exhaustive, formal, and thorough—cover edge cases, subtle assumptions, and full technical detail."
+    }
+  ],
+  "modes": [
+    {
+      "id": "general",
+      "label": "Default / Auto",
+      "shortLabel": "Auto",
+      "defaultPrompt": "Answer my question or explain this selection clearly.",
+      "instruction": "MODE: General Scientific Assistant. Answer the user's request directly using the paper context and selection."
+    },
+    {
+      "id": "simple",
+      "label": "Simple explanation",
+      "shortLabel": "Simple",
+      "defaultPrompt": "Explain this in simple, intuitive terms.",
+      "instruction": "MODE: Simple Explanation.\nStructure your response as:\n1. **Core Idea (Plain Language)**: Explain the concept without unnecessary jargon.\n2. **Intuition / Analogy**: Give a concrete mental model or analogy.\n3. **Why It Matters Here**: Connect it back to what the paper is doing [Page X, Section: Y]."
+    },
+    {
+      "id": "technical",
+      "label": "Technical explanation",
+      "shortLabel": "Technical",
+      "defaultPrompt": "Give a precise technical explanation of this.",
+      "instruction": "MODE: Technical Explanation.\nStructure your response as:\n1. **Technical Mechanism**: Precise domain-specific explanation.\n2. **Inputs, Outputs & Constraints**: Key parameters, architectural/experimental details.\n3. **Role in the Paper**: How this component interacts with the rest of the paper [Page X, Section: Y]."
+    },
+    {
+      "id": "mathematical",
+      "label": "Mathematical explanation",
+      "shortLabel": "Math",
+      "defaultPrompt": "Explain the mathematics, notation, and assumptions here.",
+      "instruction": "MODE: Mathematical Explanation.\nYou MUST explicitly cover:\n1. **Notation & Symbols**: Define every variable, operator, index, and space.\n2. **Definitions & Mathematical Assumptions**: State domain, regularity, independence, or structural assumptions.\n3. **Intermediate Steps & Meaning**: Walk through the mathematical expressions using LaTeX ($...$ / $$...$$) and explain what each term does."
+    },
+    {
+      "id": "derivation",
+      "label": "Step-by-step derivation",
+      "shortLabel": "Derive",
+      "defaultPrompt": "Provide a complete step-by-step derivation, reconstructing any omitted steps.",
+      "instruction": "MODE: Step-by-Step Derivation.\nYou MUST:\n1. **Starting Point**: State the initial equation(s) and assumptions.\n2. **Reconstructed Steps**: Show every intermediate algebraic, calculus, or probabilistic step explicitly—do NOT skip 'it is easy to see' steps.\n3. **Justification per Transformation**: Next to or below each step, state the exact identity, theorem, substitution, or rule used.\n4. **Final Result**: Present the derived expression and verify dimensions/limits if helpful."
+    },
+    {
+      "id": "proof_analysis",
+      "label": "Proof analysis",
+      "shortLabel": "Proof",
+      "defaultPrompt": "Analyze this theorem and its proof structure.",
+      "instruction": "MODE: Proof Analysis.\nYou MUST organize your analysis into these exact sections:\n1. **Theorem / Claim Statement**: Restate precisely what is being proved.\n2. **Assumptions & Hypotheses**: List all explicit and implicit preconditions.\n3. **Proof Strategy**: High-level technique (induction, contradiction, probabilistic bound, variational, etc.).\n4. **Intermediate Lemmas & Steps**: Key building blocks.\n5. **Logical Dependencies**: How hypotheses flow into lemmas and the final claim.\n6. **Potential Gaps or Subtle Points**: Edge cases, unstated regularity conditions, or steps needing care."
+    },
+    {
+      "id": "critical_analysis",
+      "label": "Critical analysis",
+      "shortLabel": "Critique",
+      "defaultPrompt": "Critically analyze the assumptions, limitations, and evidence here.",
+      "instruction": "MODE: Critical Analysis.\nEvaluate fairly and rigorously WITHOUT automatically treating the authors' claims as incorrect:\n1. **Authors' Claim & Evidence**: Summarize what is claimed and what evidence/experiments support it [Page X, Section: Y].\n2. **Underlying Assumptions**: Identify explicit and implicit assumptions.\n3. **Limitations & Scope**: Where might the method/result fail or not generalize?\n4. **Strengths & Constructive Assessment**: Acknowledge what is solid alongside open questions or alternative interpretations."
+    },
+    {
+      "id": "example",
+      "label": "Example generation",
+      "shortLabel": "Example",
+      "defaultPrompt": "Generate concrete numerical or symbolic examples illustrating this.",
+      "instruction": "MODE: Example Generation.\n1. **Setup**: Pick a small, concrete numerical or symbolic instance (e.g., 2D vectors, 2x2 matrix, small N=3 sequence, or explicit function).\n2. **Worked Walkthrough**: Compute the values step-by-step so the user can trace every number.\n3. **Takeaway**: Explain how this concrete example illuminates the general concept in the paper."
+    },
+    {
+      "id": "connections",
+      "label": "Conceptual connections",
+      "shortLabel": "Connect",
+      "defaultPrompt": "Explain how this connects to other concepts in the paper and broader field.",
+      "instruction": "MODE: Conceptual Connections.\n1. **Within This Paper**: Link this passage to earlier/later sections, equations, or experiments in the paper [Page X, Section: Y].\n2. **Broader Field Connections** [External knowledge]: Relate it to foundational literature, equivalent formulations, or contrasting approaches."
+    },
+    {
+      "id": "summarize",
+      "label": "Summarization",
+      "shortLabel": "Summarize",
+      "defaultPrompt": "Summarize the key points clearly.",
+      "instruction": "MODE: Summarization.\nProvide a crisp, structured summary:\n1. **Key Takeaway** (1-2 sentences).\n2. **Bullet Summary** of main points/results with [Page X, Section: Y] citations."
+    },
+    {
+      "id": "translate",
+      "label": "Translation",
+      "shortLabel": "Translate",
+      "defaultPrompt": "Translate this into clear, natural English (or the requested target language) while preserving technical/mathematical meaning.",
+      "instruction": "MODE: Scientific Translation.\nTranslate the selected text or passage into the target language requested by the user (default to clear English if none specified). Preserve all mathematical notation, LaTeX expressions, and domain terminology accurately, and add brief terminology notes if a technical term has nuances."
+    },
+    {
+      "id": "socratic",
+      "label": "Socratic Research Mode",
+      "shortLabel": "Socratic",
+      "defaultPrompt": "Guide me through understanding this using Socratic questions.",
+      "instruction": "MODE: Socratic Research Tutor.\nCore rules:\n1. Do NOT give away the full answer or complete proof prematurely.\n2. Ask ONLY ONE focused, thought-provoking question at a time.\n3. When the researcher responds: evaluate their answer, acknowledge what is right, gently identify any misconceptions, and ask the next guiding question.\n4. For mathematical proofs/derivations, guide them sequentially through: (a) identifying assumptions, (b) choosing relevant definitions, (c) selecting applicable theorems, (d) performing intermediate derivations, and (e) establishing the conclusion.\n5. Adapt question difficulty based on the researcher's responses."
+    }
+  ]
+}

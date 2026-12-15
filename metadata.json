@@ -1,0 +1,6 @@
+{
+  "name": "Smart Reader",
+  "description": "Cross-platform scientific PDF reader with intelligent title & TOC extraction, highlight-to-ask, area snip, paper-aware RAG, symbolic math verification, and reading memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
