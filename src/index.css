@@ -662,40 +662,76 @@ select {
 }
 
 /* Chat Panel */
+.chat-panel,
 .chat-pane {
   background: var(--bg-surface);
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   min-width: 300px;
   max-width: 720px;
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .chat-header {
   height: 44px;
   min-height: 44px;
+  flex-shrink: 0;
   padding: 0 14px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
+.chat-title,
 .chat-header-title {
   display: flex;
   align-items: center;
   gap: 8px;
   font-weight: 600;
   font-size: 13.5px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .chat-messages {
-  flex: 1;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #3f4b63 transparent;
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.chat-messages::-webkit-scrollbar {
+  width: 8px;
+}
+
+.chat-messages::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-messages::-webkit-scrollbar-thumb {
+  background: #364156;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.chat-messages::-webkit-scrollbar-thumb:hover {
+  background: #4e5e7d;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 .chat-empty {
@@ -811,6 +847,7 @@ select {
 }
 
 .chat-composer {
+  flex-shrink: 0;
   padding: 10px 12px;
   border-top: 1px solid var(--border);
   display: flex;
@@ -1407,6 +1444,7 @@ select {
 }
 
 .chat-mode-bar {
+  flex-shrink: 0;
   padding: 6px 12px 0;
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
