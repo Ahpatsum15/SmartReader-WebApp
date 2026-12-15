@@ -13,6 +13,9 @@ Smart Reader is an advanced, cross-platform academic paper reading and research 
 
 ## Getting Started
 
+### Prerequisites
+- **Node.js** `>= 20.19.0` (`>= 22.13.0` recommended, e.g. via `nvm` on Kali Linux / Debian) and `npm`.
+
 1. Install dependencies:
    ```bash
    npm install
