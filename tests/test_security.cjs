@@ -73,3 +73,30 @@ test('imported passages are framed as untrusted and never treated as system inst
   assert.match(markdownSource, /querySelectorAll\('script,style,iframe,object,embed,form,svg,img,video,audio,source,link,meta,base'\)/);
   assert.match(markdownSource, /name\.startsWith\('on'\)/);
 });
+
+test('mathEngine blocks prototype-chain RCE payloads while evaluating legitimate equations', async () => {
+  const { verifyEquationLocally } = await import('../src/utils/mathEngine.ts');
+  const exploit1 = verifyEquationLocally('(1).toString().constructor.constructor("return process.pid")()');
+  assert.equal(exploit1.verificationType, 'unparsed');
+  const exploit2 = verifyEquationLocally('a.constructor = 1');
+  assert.equal(exploit2.verificationType, 'unparsed');
+
+  const pythagoras = verifyEquationLocally('a^2 + b^2 = c^2', { a: 3, b: 4, c: 5 });
+  assert.equal(pythagoras.verificationType, 'equality');
+  assert.equal(pythagoras.symbolicEquivalent, true);
+
+  const trig = verifyEquationLocally('sin(x)^2 + cos(x)^2 = 1');
+  assert.equal(trig.symbolicEquivalent, true);
+
+  const decimal = verifyEquationLocally('0.5*x + 1.5 = x/2 + 1.5');
+  assert.equal(decimal.symbolicEquivalent, true);
+});
+
+test('SymPy math script and Express AI proxy enforce RCE and SSRF protections', () => {
+  const pySrc = fs.readFileSync(path.join(__dirname, '../python/math_and_figure.py'), 'utf8');
+  assert.match(pySrc, /"__builtins__":\s*\{\}/);
+  assert.match(pySrc, /local_dict=\{\},\s*global_dict=SAFE_SYMPY_GLOBALS/);
+  const srvSrc = fs.readFileSync(path.join(__dirname, '../server.ts'), 'utf8');
+  assert.match(srvSrc, /if \(!isLocalLoopbackUrl\(baseUrl\)\)[\s\S]*privacy\.allowCloudRequests !== true/);
+  assert.match(srvSrc, /isBlockedInternalTarget/);
+});

@@ -73,7 +73,10 @@ export default function SettingsModal({
       await onSave({
         provider,
         providers: providersState,
-        privacy,
+        privacy: {
+          ...privacy,
+          allowCloudRequests: privacy.processingMode === 'cloud'
+        },
         systemPrompt: systemPrompt.trim()
       });
     } catch (err: any) {
@@ -121,7 +124,13 @@ export default function SettingsModal({
               <label>API Key ({meta.name})</label>
               <input
                 type="password"
-                placeholder={provider === 'gemini' ? 'Enter your Gemini API Key (AIza...)' : 'Enter API Key'}
+                placeholder={
+                  config?.providers?.[provider]?.hasApiKey
+                    ? 'Saved securely in OS keyring (leave blank to keep, or enter new key)'
+                    : provider === 'gemini'
+                    ? 'Enter your Gemini API Key (AIza...)'
+                    : 'Enter API Key'
+                }
                 value={current.apiKey || ''}
                 onChange={(e) => updateCurrent({ apiKey: e.target.value })}
               />

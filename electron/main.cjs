@@ -9,6 +9,7 @@ const obsidian = require('./obsidian.cjs');
 const zotero = require('./zotero.cjs');
 const { FlashcardStore } = require('./flashcards.cjs');
 const { createCredentialVault, assertProviderAllowed, validatePdfFile, sanitizeMessages, redactConfigSecrets, safeErrorName } = require('./security.cjs');
+const { buildSampleScientificPdf } = require('./samplePdf.cjs');
 
 const CONFIG_DIR = path.join(app.getPath('userData'));
 const CONFIG_PATH = path.join(CONFIG_DIR, 'config.json');
@@ -111,9 +112,9 @@ function defaultConfig() {
     systemPrompt:
       'You are an expert research assistant helping the user read an academic paper. Be clear, concise, and mathematically accurate. Use LaTeX ($...$ for inline, $$...$$ for display) when explaining equations.',
     providers: {
-      gemini: { apiKey: process.env.GEMINI_API_KEY || '', model: 'gemini-3-flash-preview' },
-      openai: { apiKey: process.env.OPENAI_API_KEY || '', model: 'gpt-5-mini' },
-      anthropic: { apiKey: process.env.ANTHROPIC_API_KEY || '', model: 'claude-sonnet-4-5' },
+      gemini: { apiKey: process.env.GEMINI_API_KEY || '', model: 'gemini-4-hydrogen' },
+      openai: { apiKey: process.env.OPENAI_API_KEY || '', model: 'gpt-4o' },
+      anthropic: { apiKey: process.env.ANTHROPIC_API_KEY || '', model: 'claude-3-5-sonnet-20241022' },
       openrouter: { apiKey: process.env.OPENROUTER_API_KEY || '', model: 'google/gemini-3-flash-preview' },
       ollama: { apiKey: '', model: 'llama3.2-vision', baseUrl: 'http://localhost:11434/v1' },
       custom: { apiKey: '', model: 'default', baseUrl: 'http://localhost:8000/v1' }
@@ -341,8 +342,9 @@ function createWindow() {
 
   const isDev =
     !app.isPackaged &&
-    process.env.ELECTRON_DEV !== '0' &&
-    fs.existsSync(path.join(__dirname, '../dist/index.html')) === false;
+    (process.argv.includes('--dev') ||
+      (process.env.ELECTRON_DEV !== '0' &&
+        fs.existsSync(path.join(__dirname, '../dist/index.html')) === false));
   if (process.env.VITE_DEV_SERVER_URL || isDev) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173');
   } else {
@@ -1344,4 +1346,91 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
   }
 
   return { answer, provider, model, sources: retrievedPassages };
+});
+
+ipcMain.handle('app:getSamplePaper', () => {
+  return new Uint8Array(buildSampleScientificPdf());
+});
+
+ipcMain.handle('crossref:verify', async (_event, doi) => {
+  const cleanDoi = String(doi || '').trim();
+  if (!cleanDoi) return null;
+  const privacy = loadConfig().privacy || {};
+  if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true) return null;
+  try {
+    const response = await fetch(`https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}`, {
+      headers: { 'User-Agent': 'SmartReader/1.1' },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) return null;
+    const work = (await response.json())?.message;
+    const verifiedTitle = Array.isArray(work?.title) ? work.title[0] : '';
+    if (!verifiedTitle) return null;
+    return {
+      source: 'Crossref',
+      doi: cleanDoi,
+      title: verifiedTitle,
+      authors: (work.author || [])
+        .slice(0, 8)
+        .map((a) => [a.given, a.family].filter(Boolean).join(' '))
+        .filter(Boolean),
+      year: work.published?.['date-parts']?.[0]?.[0] || null
+    };
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('ai:verifyPaper', async (_event, payload = {}) => {
+  const config = loadConfig();
+  const provider = config.provider || 'gemini';
+  assertProviderAllowed(config, provider);
+  const pCfg = config.providers?.[provider] || {};
+  const apiKey = (pCfg.apiKey || '').trim();
+  const model = (pCfg.model || '').trim();
+  const prompt = `Analyze the following academic paper text excerpt (title, abstract, and references/headers). Extract and return strictly a JSON object with keys:
+- "title": string (verified accurate paper title)
+- "authors": string (comma separated authors list)
+- "references": array of strings (verified list of references)
+- "doi": string or null
+
+Text excerpt:
+${payload.textExcerpt || ''}`;
+
+  let raw = '';
+  if (provider === 'gemini') {
+    raw = await callGemini({
+      apiKey,
+      model: model || 'gemini-4-hydrogen',
+      systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+      history: [],
+      current: { prompt }
+    });
+  } else if (provider === 'anthropic') {
+    raw = await callAnthropic({
+      apiKey,
+      model: model || 'claude-3-5-sonnet-20241022',
+      systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+      history: [],
+      current: { prompt }
+    });
+  } else {
+    const baseUrl =
+      provider === 'openai'
+        ? 'https://api.openai.com/v1'
+        : provider === 'openrouter'
+        ? 'https://openrouter.ai/api/v1'
+        : pCfg.baseUrl || 'http://localhost:11434/v1';
+    raw = await callOpenAICompatible({
+      baseUrl,
+      apiKey,
+      model: model || (provider === 'openai' ? 'gpt-4o' : 'llama3.2-vision'),
+      systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+      history: [],
+      current: { prompt },
+      requireKey: provider === 'openai' || provider === 'openrouter'
+    });
+  }
+  const match = String(raw || '').match(/\{[\s\S]*\}/);
+  return match ? JSON.parse(match[0]) : {};
 });

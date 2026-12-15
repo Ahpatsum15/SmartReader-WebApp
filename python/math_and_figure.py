@@ -163,6 +163,58 @@ def latex_to_sympy_friendly(expr_str):
     return s.strip()
 
 
+SAFE_SYMPY_GLOBALS = {
+    "__builtins__": {},
+    "Symbol": sp.Symbol,
+    "Integer": sp.Integer,
+    "Float": sp.Float,
+    "Rational": sp.Rational,
+    "Number": sp.Number,
+    "sin": sp.sin,
+    "cos": sp.cos,
+    "tan": sp.tan,
+    "asin": sp.asin,
+    "acos": sp.acos,
+    "atan": sp.atan,
+    "sinh": sp.sinh,
+    "cosh": sp.cosh,
+    "tanh": sp.tanh,
+    "exp": sp.exp,
+    "log": sp.log,
+    "ln": sp.log,
+    "sqrt": sp.sqrt,
+    "abs": sp.Abs,
+    "Abs": sp.Abs,
+    "pi": sp.pi,
+    "E": sp.E,
+    "e": sp.E,
+    "I": sp.I,
+    "oo": sp.oo,
+    "Sum": sp.Sum,
+    "Product": sp.Product,
+    "Integral": sp.Integral,
+    "Derivative": sp.Derivative,
+    "factorial": sp.factorial,
+    "binomial": sp.binomial,
+}
+
+UNSAFE_EXPR_RE = re.compile(
+    r"__|[\[\];:'\"`~@\\]|(?<!\d)\.(?!\d)|\b(?:import|exec|eval|compile|open|os|sys|subprocess|builtins|globals|locals|getattr|setattr|delattr|lambda|class|bases|subclasses|mro)\b",
+    re.IGNORECASE,
+)
+
+
+def safe_sympy_parse(expr_str, transformations):
+    s = (expr_str or "").strip()
+    if not s or len(s) > 1000:
+        raise ValueError("Expression is empty or exceeds maximum length.")
+    if UNSAFE_EXPR_RE.search(s):
+        raise ValueError("Expression contains disallowed syntax or tokens.")
+    if not re.fullmatch(r"[A-Za-z0-9_+\-*/().,\s]+", s):
+        raise ValueError("Expression contains unsupported characters.")
+    return parse_expr(s, local_dict={}, global_dict=SAFE_SYMPY_GLOBALS, transformations=transformations)
+
+
 def verify_equation_symbolic(expr_text, substitutions=None):
     """
     Use SymPy to check algebraic/symbolic equivalence of an equation `LHS = RHS`
@@ -179,8 +231,8 @@ def verify_equation_symbolic(expr_text, substitutions=None):
     try:
         if "=" in norm:
             lhs_str, rhs_str = norm.split("=", 1)
-            lhs = parse_expr(lhs_str, transformations=transforms)
-            rhs = parse_expr(rhs_str, transformations=transforms)
+            lhs = safe_sympy_parse(lhs_str, transforms)
+            rhs = safe_sympy_parse(rhs_str, transforms)
             diff_expr = sp.simplify(lhs - rhs)
             is_equiv = bool(diff_expr == 0)
 
@@ -211,7 +263,7 @@ def verify_equation_symbolic(expr_text, substitutions=None):
                 ),
             }
         else:
-            expr = parse_expr(norm, transformations=transforms)
+            expr = safe_sympy_parse(norm, transforms)
             simplified = sp.simplify(expr)
             numeric_val = None
             if substitutions:

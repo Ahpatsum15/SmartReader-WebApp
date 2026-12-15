@@ -41,18 +41,213 @@ function extractVariables(expr: string): string[] {
   return Array.from(new Set(tokens.filter((t) => !KNOWN_FUNCS.has(t)))).sort();
 }
 
-function compileSafeEvaluator(expr: string, vars: string[]): ((scope: Record<string, number>) => number) | null {
-  // Strict allowlist validation so arbitrary code can never execute
+type Token =
+  | { type: 'num'; value: number }
+  | { type: 'id'; value: string }
+  | { type: 'op'; value: string }
+  | { type: 'paren'; value: '(' | ')' }
+  | { type: 'comma' };
+
+const MATH_FN_MAP: Record<string, (...args: number[]) => number> = {
+  sin: Math.sin,
+  cos: Math.cos,
+  tan: Math.tan,
+  asin: Math.asin,
+  acos: Math.acos,
+  atan: Math.atan,
+  sinh: Math.sinh,
+  cosh: Math.cosh,
+  tanh: Math.tanh,
+  exp: Math.exp,
+  log: Math.log,
+  sqrt: Math.sqrt,
+  abs: Math.abs,
+  pow: Math.pow,
+  min: Math.min,
+  max: Math.max
+};
+
+const MATH_CONST_MAP: Record<string, number> = {
+  pi: Math.PI,
+  e: Math.E
+};
+
+function tokenizeMathExpr(expr: string): Token[] | null {
+  if (!expr || expr.length > 1000) return null;
   const sanitized = expr.replace(/\s+/g, '');
-  if (!/^[a-zA-Z0-9_+\-*/().,**]+$/.test(sanitized)) return null;
-  if (/\b(?:window|document|globalThis|Function|eval|process|require|import|fetch)\b/.test(expr)) return null;
+  if (!/^[a-zA-Z0-9_+\-*/().,]+$/.test(sanitized)) return null;
+  // Reject any dot that is not strictly a decimal point between two digits (blocks all property access)
+  if (/(?:^|[^\d])\.|\.(?:[^\d]|$)/.test(sanitized)) return null;
+
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch >= '0' && ch <= '9') {
+      let end = i;
+      let dots = 0;
+      while (end < expr.length && ((expr[end] >= '0' && expr[end] <= '9') || expr[end] === '.')) {
+        if (expr[end] === '.') dots++;
+        if (dots > 1) return null;
+        end++;
+      }
+      const num = Number(expr.slice(i, end));
+      if (!Number.isFinite(num)) return null;
+      tokens.push({ type: 'num', value: num });
+      i = end;
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let end = i;
+      while (end < expr.length && /[a-zA-Z0-9_]/.test(expr[end])) end++;
+      const id = expr.slice(i, end);
+      if (id.startsWith('__')) return null;
+      tokens.push({ type: 'id', value: id });
+      i = end;
+      continue;
+    }
+    if (ch === '*' && expr[i + 1] === '*') {
+      tokens.push({ type: 'op', value: '**' });
+      i += 2;
+      continue;
+    }
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/') {
+      tokens.push({ type: 'op', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === '(' || ch === ')') {
+      tokens.push({ type: 'paren', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ type: 'comma' });
+      i++;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
+type EvalNode = (scope: Record<string, number>) => number;
+
+function compileSafeEvaluator(expr: string, _vars: string[]): ((scope: Record<string, number>) => number) | null {
+  const tokens = tokenizeMathExpr(expr);
+  if (!tokens || tokens.length === 0) return null;
+
+  let pos = 0;
+  const peek = (): Token | undefined => tokens[pos];
+  const consume = (): Token | undefined => tokens[pos++];
+
+  function parseExpression(): EvalNode {
+    let left = parseTerm();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== 'op' || (tok.value !== '+' && tok.value !== '-')) break;
+      consume();
+      const right = parseTerm();
+      const prev = left;
+      left = tok.value === '+' ? (s) => prev(s) + right(s) : (s) => prev(s) - right(s);
+    }
+    return left;
+  }
+
+  function parseTerm(): EvalNode {
+    let left = parseUnary();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== 'op' || (tok.value !== '*' && tok.value !== '/')) break;
+      consume();
+      const right = parseUnary();
+      const prev = left;
+      left = tok.value === '*' ? (s) => prev(s) * right(s) : (s) => prev(s) / right(s);
+    }
+    return left;
+  }
+
+  function parseUnary(): EvalNode {
+    const tok = peek();
+    if (tok && tok.type === 'op' && (tok.value === '+' || tok.value === '-')) {
+      consume();
+      const inner = parseUnary();
+      return tok.value === '-' ? (s) => -inner(s) : inner;
+    }
+    return parsePower();
+  }
+
+  function parsePower(): EvalNode {
+    const base = parsePrimary();
+    const tok = peek();
+    if (tok && tok.type === 'op' && tok.value === '**') {
+      consume();
+      const exponent = parseUnary();
+      return (s) => Math.pow(base(s), exponent(s));
+    }
+    return base;
+  }
+
+  function parsePrimary(): EvalNode {
+    const tok = peek();
+    if (!tok) throw new Error('Unexpected end of expression');
+    if (tok.type === 'num') {
+      consume();
+      return () => tok.value;
+    }
+    if (tok.type === 'paren' && tok.value === '(') {
+      consume();
+      const inner = parseExpression();
+      const close = consume();
+      if (!close || close.type !== 'paren' || close.value !== ')') {
+        throw new Error('Missing closing parenthesis');
+      }
+      return inner;
+    }
+    if (tok.type === 'id') {
+      consume();
+      const name = tok.value;
+      const nextTok = peek();
+      if (nextTok && nextTok.type === 'paren' && nextTok.value === '(') {
+        const fn = MATH_FN_MAP[name];
+        if (!fn) throw new Error(`Unsupported function: ${name}`);
+        consume();
+        const args: EvalNode[] = [];
+        const maybeClose = peek();
+        if (!(maybeClose && maybeClose.type === 'paren' && maybeClose.value === ')')) {
+          args.push(parseExpression());
+          while (peek()?.type === 'comma') {
+            consume();
+            args.push(parseExpression());
+          }
+        }
+        const close = consume();
+        if (!close || close.type !== 'paren' || close.value !== ')') {
+          throw new Error('Missing closing parenthesis in function call');
+        }
+        if (args.length === 0) throw new Error('Function requires at least one argument');
+        return (s) => fn(...args.map((a) => a(s)));
+      }
+      if (Object.prototype.hasOwnProperty.call(MATH_CONST_MAP, name)) {
+        const c = MATH_CONST_MAP[name];
+        return () => c;
+      }
+      return (s) => {
+        if (!Object.prototype.hasOwnProperty.call(s, name)) return Number.NaN;
+        return Number(s[name]);
+      };
+    }
+    throw new Error('Unexpected token');
+  }
 
   try {
-    const mathPrelude =
-      'const { sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, log, sqrt, abs, pow, min, max, PI: pi, E: e } = Math;\n';
-    const destructure = vars.length > 0 ? `const { ${vars.join(', ')} } = scope;\n` : '';
-    const fn = new Function('scope', `${mathPrelude}${destructure}return (${expr});`) as (s: Record<string, number>) => number;
-    return fn;
+    const ast = parseExpression();
+    if (pos !== tokens.length) return null;
+    return ast;
   } catch {
     return null;
   }

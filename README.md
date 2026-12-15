@@ -11,25 +11,136 @@ Smart Reader is an advanced, cross-platform academic paper reading and research 
 - **Smart RAG & Local Indexing**: Structure-aware BM25 and n-gram retrieval for grounded, citation-backed answers.
 - **Study Cards & Notebooks**: Extract excerpts, build flashcards with spaced repetition, and take research notes.
 
-## Getting Started
+## Getting Started (Web App)
 
 ### Prerequisites
-- **Node.js** `>= 20.19.0` (`>= 22.13.0` recommended, e.g. via `nvm` on Kali Linux / Debian) and `npm`.
+- **Node.js** `>= 22.13.0` and `npm`
+  - On **Kali Linux / Debian / Ubuntu**, system `apt` packages often ship an older Node version. Use [`nvm`](https://github.com/nvm-sh/nvm) or NodeSource to install Node 22:
+    ```bash
+    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+    source ~/.bashrc
+    nvm install 22
+    nvm use 22
+    ```
 
-1. Install dependencies:
+1. **Install dependencies**:
    ```bash
    npm install
    ```
 
-2. Start development server:
+2. **Start the web development server** (runs on `http://localhost:3000`):
    ```bash
    npm run dev
    ```
 
-3. Build for production:
+3. **Build & run the production web server**:
    ```bash
    npm run build
+   npm start
    ```
+
+---
+
+## Building the Desktop App (Step-by-Step)
+
+Smart Reader packages as a native **Electron** desktop application using `electron-builder`. Packaged installers are written to the `release/` directory.
+
+> **Optional Python backend extras**: Core PDF viewing, TOC extraction, annotations, RAG search, AI chat, paper verification, flashcards, and notebooks run natively in JavaScript/Electron with zero external binaries. If you also want local SQLite Zotero library inspection or symbolic SymPy equation verification, ensure **Python 3** is installed (plus `pip install pypdf sympy` for SymPy verification).
+
+### Running Desktop Mode Locally (All OS)
+- **Live development window** (Vite + Electron hot window):
+  ```bash
+  npm run electron:dev
+  ```
+- **Build bundle and launch Electron directly**:
+  ```bash
+  npm run electron:start
+  ```
+
+---
+
+### 1. Linux (Kali Linux / Ubuntu / Debian)
+Generates an **AppImage** (universal portable Linux binary) and a **`.deb`** installer in `release/`.
+
+1. **Install system prerequisites** (Kali / Debian / Ubuntu):
+   ```bash
+   sudo apt update
+   sudo apt install -y libgtk-3-0 libnss3 libasound2t64 libxss1 libgbm1 python3
+   ```
+   *(On older Debian/Ubuntu releases where `libasound2t64` does not exist, use `libasound2` instead.)*
+
+2. **Verify Node.js >= 22.13.0 and install npm packages**:
+   ```bash
+   node -v
+   npm install
+   ```
+
+3. **Build the Linux desktop installers**:
+   ```bash
+   npm run dist:linux
+   ```
+
+4. **Run or install the built package from `release/`**:
+   - **AppImage**:
+     ```bash
+     chmod +x release/*.AppImage
+     ./release/*.AppImage
+     ```
+     *(If running as `root` on Kali Linux or without user-namespace sandboxing enabled, pass `--no-sandbox`: `./release/*.AppImage --no-sandbox`.)*
+   - **`.deb` package**:
+     ```bash
+     sudo apt install ./release/*.deb
+     smart-reader
+     ```
+
+---
+
+### 2. Windows (Windows 10 / 11)
+Generates an **NSIS installer (`Setup.exe`)** and a **portable `.exe`** in `release/`.
+
+1. **Install prerequisites**:
+   - Install **Node.js 22 LTS** from [nodejs.org](https://nodejs.org/).
+   - *(Optional)* Install **Python 3** from [python.org](https://www.python.org/) (check *"Add Python to PATH"*) for local Zotero SQLite syncing.
+
+2. **Install dependencies** (in PowerShell or Command Prompt):
+   ```powershell
+   npm install
+   ```
+
+3. **Build the Windows desktop installers**:
+   ```powershell
+   npm run dist:win
+   ```
+   *(If Windows Defender / symlink permissions cause an archive extraction error during `electron-builder`, run PowerShell as Administrator or enable Windows **Developer Mode**.)*
+
+4. **Run**:
+   Open `release\Smart Reader Setup *.exe` to install, or launch the portable executable directly from `release\`.
+
+---
+
+### 3. macOS (Apple Silicon & Intel)
+Generates a **`.dmg`** disk image and **`.zip`** archive in `release/`.
+
+1. **Install prerequisites**:
+   - Install Xcode Command Line Tools and Node.js 22 LTS (e.g., via Homebrew):
+     ```bash
+     xcode-select --install
+     brew install node@22
+     ```
+
+2. **Install dependencies**:
+   ```bash
+   npm install
+   ```
+
+3. **Build the macOS app bundle & `.dmg`**:
+   ```bash
+   npm run dist:mac
+   ```
+   *(Note: macOS `.dmg` builds must be run on macOS. Unsigned local builds can be opened via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.)*
+
+4. **Install**:
+   Open the generated `.dmg` in `release/` and drag **Smart Reader.app** into **Applications**.
 
 ## Author & Copyright
 

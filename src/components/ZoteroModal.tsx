@@ -46,6 +46,10 @@ export default function ZoteroModal({
         const res = await el.listZoteroLocal(zoteroDir);
         setItems(res.items || []);
         setStatus(`Synced ${res.items?.length || 0} references from local Zotero.`);
+      } else if (el?.fetchZoteroWeb) {
+        const res = await el.fetchZoteroWeb({ userId, apiKey });
+        setItems(res.items || []);
+        setStatus(`Synced ${res.items?.length || 0} references from Zotero Web API.`);
       } else {
         const resp = await fetch('/api/zotero/web', {
           method: 'POST',

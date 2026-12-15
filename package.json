@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "electron:dev": "concurrently -k \"vite --port=5173\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:dev": "concurrently -k \"vite --port=5173\" \"wait-on http://localhost:5173 && electron . --dev\"",
     "electron:start": "vite build && electron .",
     "dist:win": "vite build && electron-builder --win",
     "dist:mac": "vite build && electron-builder --mac",
@@ -21,7 +21,7 @@
     "test": "node --test tests/test_explanation_modes.cjs tests/test_notebook_obsidian.cjs tests/test_security.cjs && python3 -m unittest discover -s tests -v"
   },
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -45,10 +45,14 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "concurrently": "^10.1.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "wait-on": "^9.5.1"
   },
   "build": {
     "appId": "com.smartreader.desktop",

@@ -32,12 +32,39 @@ function getGeminiClient(clientApiKey?: string): GoogleGenAI {
 function isLocalLoopbackUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     return (
       (u.protocol === 'http:' || u.protocol === 'https:') &&
-      ['localhost', '127.0.0.1', '::1'].includes(u.hostname.toLowerCase())
+      ['localhost', '127.0.0.1', '::1'].includes(host)
     );
   } catch {
     return false;
+  }
+}
+
+function isBlockedInternalTarget(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (isLocalLoopbackUrl(rawUrl)) return false;
+    if (
+      host === '0.0.0.0' ||
+      host === 'metadata.google.internal' ||
+      host.endsWith('.internal') ||
+      host.startsWith('169.254.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
   }
 }
 
@@ -284,6 +311,9 @@ async function startServer() {
       const clientApiKey = pCfg.apiKey || payload.apiKey;
 
       if (provider === 'openai') {
+        if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true) {
+          return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
+        }
         if (!clientApiKey) {
           return res.status(400).json({ ok: false, error: 'OpenAI API key is required. Please enter it in AI Settings.' });
         }
@@ -310,6 +340,9 @@ async function startServer() {
       }
 
       if (provider === 'anthropic') {
+        if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true) {
+          return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
+        }
         if (!clientApiKey) {
           return res.status(400).json({ ok: false, error: 'Anthropic API key is required. Please enter it in AI Settings.' });
         }
@@ -346,8 +379,16 @@ async function startServer() {
         const baseUrl = String(
           payload.baseUrl || (provider === 'ollama' ? 'http://localhost:11434/v1' : 'http://localhost:8000/v1')
         ).replace(/\/$/, '');
-        if (privacy.processingMode === 'local-only' && !isLocalLoopbackUrl(baseUrl)) {
-          return res.status(403).json({ ok: false, error: 'Local-only mode requires a localhost/loopback endpoint.' });
+        if (!isLocalLoopbackUrl(baseUrl)) {
+          if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true) {
+            return res.status(403).json({
+              ok: false,
+              error: 'Non-loopback endpoint URLs require Cloud & Local mode with allowCloudRequests explicitly enabled.'
+            });
+          }
+          if (isBlockedInternalTarget(baseUrl)) {
+            return res.status(403).json({ ok: false, error: 'Endpoint URL targets a restricted internal network address.' });
+          }
         }
         const messages: any[] = [{ role: 'system', content: systemPrompt }];
         const toOpenAIContent = (msg: any, isCurrent = false) => {
@@ -438,7 +479,22 @@ async function startServer() {
 
   app.post('/api/ai/verify-paper', async (req, res) => {
     try {
-      const { provider = 'gemini', model, providers, apiKey, textExcerpt } = req.body || {};
+      const { provider = 'gemini', model, providers, apiKey, textExcerpt, privacy = {}, baseUrl } = req.body || {};
+      if (privacy.providerPermissions?.[provider] === false) {
+        return res.status(403).json({ ok: false, error: `The ${provider} provider is disabled in Privacy settings.` });
+      }
+      if (provider !== 'ollama' && provider !== 'custom') {
+        if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true) {
+          return res.status(403).json({ ok: false, error: 'Cloud AI requests require allowCloudRequests enabled in Privacy settings.' });
+        }
+      } else {
+        const targetBase = String(baseUrl || providers?.[provider]?.baseUrl || (provider === 'ollama' ? 'http://localhost:11434/v1' : 'http://localhost:8000/v1')).replace(/\/$/, '');
+        if (!isLocalLoopbackUrl(targetBase)) {
+          if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true || isBlockedInternalTarget(targetBase)) {
+            return res.status(403).json({ ok: false, error: 'Non-loopback endpoint URL is disallowed.' });
+          }
+        }
+      }
       const pCfg = providers?.[provider] || {};
       const key = apiKey || pCfg.apiKey;
       const activeModel = model || (provider === 'gemini' ? 'gemini-4-hydrogen' : provider === 'openai' ? 'gpt-4o' : provider === 'anthropic' ? 'claude-3-5-sonnet-20241022' : 'llama3.2-vision');

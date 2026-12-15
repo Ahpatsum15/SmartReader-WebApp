@@ -228,7 +228,11 @@ export const bridge = {
   async verifyEquation(expr: string, substitutions?: Record<string, number> | null): Promise<MathVerificationResult> {
     const el = getElectron();
     if (el?.verifyEquation) {
-      return el.verifyEquation({ expr, substitutions });
+      try {
+        return await el.verifyEquation({ expr, substitutions });
+      } catch {
+        // fallback to local JS engine if Python/SymPy is unavailable
+      }
     }
     try {
       const res = await fetch('/api/math/verify', {
@@ -248,7 +252,7 @@ export const bridge = {
 
   async askAI(payload: any): Promise<{ answer: string; provider: string; model: string; sources?: any[] }> {
     const el = getElectron();
-    if (el?.askAI && payload.filePath && !payload.filePath.startsWith('web://')) {
+    if (el?.askAI && !payload.filePath?.startsWith?.('web://')) {
       return el.askAI(payload);
     }
     const cfg = await this.getConfig();
@@ -276,6 +280,10 @@ export const bridge = {
   },
 
   async verifyPaperWithAI(payload: any): Promise<any> {
+    const el = getElectron();
+    if (el?.verifyPaperWithAI) {
+      return el.verifyPaperWithAI(payload);
+    }
     const cfg = await this.getConfig();
     const provider = cfg.provider || 'gemini';
     const pCfg = cfg.providers?.[provider] || {};
@@ -286,8 +294,10 @@ export const bridge = {
         ...payload,
         provider,
         model: pCfg.model,
+        baseUrl: pCfg.baseUrl,
         apiKey: pCfg.apiKey,
-        providers: cfg.providers
+        providers: cfg.providers,
+        privacy: cfg.privacy
       })
     });
     const data = await res.json();
@@ -298,6 +308,14 @@ export const bridge = {
   },
 
   async verifyDoi(doi: string) {
+    const el = getElectron();
+    if (el?.verifyDoi) {
+      try {
+        return await el.verifyDoi(doi);
+      } catch {
+        return null;
+      }
+    }
     try {
       const res = await fetch(`/api/crossref/verify?doi=${encodeURIComponent(doi)}`);
       if (!res.ok) return null;
@@ -436,8 +454,12 @@ export const bridge = {
   async kbSearch(query: string): Promise<any[]> {
     const el = getElectron();
     if (el?.kbSearch) {
-      const res = await el.kbSearch({ query, topK: 12 });
-      return res?.results || [];
+      try {
+        const res = await el.kbSearch({ query, topK: 12 });
+        if (res?.results?.length) return res.results;
+      } catch {
+        // fallback to local JS knowledge base if Python is unavailable
+      }
     }
     const entries = readJson<any[]>('kb_entries', []);
     const notes = await this.listNotes();
@@ -470,8 +492,12 @@ export const bridge = {
   async kbListDocs(): Promise<Array<{ sourcePath: string; title: string; count: number }>> {
     const el = getElectron();
     if (el?.kbListDocs) {
-      const res = await el.kbListDocs();
-      return res?.documents || [];
+      try {
+        const res = await el.kbListDocs();
+        if (res?.documents?.length) return res.documents;
+      } catch {
+        // fallback to local JS knowledge base if Python is unavailable
+      }
     }
     const entries = readJson<any[]>('kb_entries', []);
     const map = new Map<string, { sourcePath: string; title: string; count: number }>();

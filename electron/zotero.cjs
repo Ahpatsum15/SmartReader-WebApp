@@ -3,7 +3,16 @@ const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
 
-const ZOTERO_SCRIPT = path.join(__dirname, '../python/zotero_bridge.py');
+let electronApp = null;
+try {
+  electronApp = require('electron').app;
+} catch {}
+
+const PYTHON_DIR =
+  electronApp && electronApp.isPackaged
+    ? path.join(process.resourcesPath, 'python')
+    : path.join(__dirname, '../python');
+const ZOTERO_SCRIPT = path.join(PYTHON_DIR, 'zotero_bridge.py');
 
 function detectLocalZoteroDir() {
   const home = os.homedir();

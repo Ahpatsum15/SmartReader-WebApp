@@ -263,8 +263,15 @@ export default function App() {
         }
       }
       if (targetPath === 'web://sample-paper') {
-        const res = await fetch('/api/sample-paper');
-        const buf = new Uint8Array(await res.arrayBuffer());
+        const el = (window as any).smartReader;
+        let buf: Uint8Array;
+        if (el?.getSamplePaper) {
+          const raw = await el.getSamplePaper();
+          buf = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        } else {
+          const res = await fetch('/api/sample-paper');
+          buf = new Uint8Array(await res.arrayBuffer());
+        }
         docBytesCacheRef.current.set(targetPath, {
           bytes: buf,
           fileName: 'Adaptive_Attention_Scaling.pdf',
@@ -1016,7 +1023,7 @@ export default function App() {
 
           <div className="brand">
             <div className="brand-badge">
-              <img src="/assets/aistudio/logo_smart-reader_72aa3db6.jpeg" alt="Smart Reader" />
+              <img src="./assets/aistudio/logo_smart-reader_72aa3db6.jpeg" alt="Smart Reader" />
             </div>
             <span>Smart Reader</span>
           </div>

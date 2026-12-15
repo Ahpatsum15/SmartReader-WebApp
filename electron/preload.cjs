@@ -67,6 +67,9 @@ contextBridge.exposeInMainWorld('smartReader', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
   askAI: (payload) => ipcRenderer.invoke('ai:ask', payload),
+  verifyPaperWithAI: (payload) => ipcRenderer.invoke('ai:verifyPaper', payload),
+  verifyDoi: (doi) => ipcRenderer.invoke('crossref:verify', doi),
+  getSamplePaper: () => ipcRenderer.invoke('app:getSamplePaper'),
 
   onOpenPdfPath: (cb) => {
     const listener = (_event, filePath) => cb(filePath);
