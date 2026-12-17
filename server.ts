@@ -15,19 +15,27 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
-function getGeminiClient(clientApiKey?: string): GoogleGenAI {
-  const apiKey = clientApiKey || process.env.GEMINI_API_KEY;
+function getGeminiClient(clientApiKey?: string): { ai: GoogleGenAI; keyLabel: string } {
+  const trimmedClient = typeof clientApiKey === 'string' ? clientApiKey.trim() : '';
+  const trimmedEnv = typeof process.env.GEMINI_API_KEY === 'string' ? process.env.GEMINI_API_KEY.trim() : '';
+  const apiKey = trimmedClient || trimmedEnv;
   if (!apiKey) {
     throw new Error('Gemini API key is required. Please enter your Gemini API Key in Settings (Tools -> Settings) to use your own credits.');
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build'
+  const keyLabel = trimmedClient
+    ? `saved key …${trimmedClient.slice(-4)}`
+    : `server default key …${trimmedEnv.slice(-4)}`;
+  return {
+    ai: new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build'
+        }
       }
-    }
-  });
+    }),
+    keyLabel
+  };
 }
 
 function isLocalLoopbackUrl(rawUrl: string): boolean {
@@ -466,9 +474,14 @@ async function startServer() {
         }
       );
 
-      const history = Array.isArray(payload.history) ? payload.history : [];
+      const history = Array.isArray(payload.history)
+        ? payload.history.map((m: any) => (m && typeof m === 'object' ? { ...m, fullPaperContext: undefined } : m))
+        : [];
       const pCfg = payload.providers?.[provider] || {};
-      const clientApiKey = pCfg.apiKey || payload.apiKey;
+      const clientApiKey =
+        (typeof payload.apiKey === 'string' && payload.apiKey.trim()) ||
+        (typeof pCfg.apiKey === 'string' && pCfg.apiKey.trim()) ||
+        '';
 
       // For non-Gemini providers, run scholarly web search when Web Search is enabled and cloud requests are permitted
       let nonGeminiWebSources: WebSourceLink[] = [];
@@ -616,13 +629,13 @@ async function startServer() {
         return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
       }
 
-      const ai = getGeminiClient(clientApiKey);
+      const { ai, keyLabel } = getGeminiClient(clientApiKey);
       const cleanedModel = model.trim().replace(/^models\//i, '');
       const geminiModel = /^[a-zA-Z0-9._-]{2,100}$/.test(cleanedModel)
         ? cleanedModel
         : 'gemini-4-hydrogen';
 
-      const buildInteractionSteps = () => {
+      const buildInteractionSteps = (currentPayload: any) => {
         const steps: any[] = [];
         for (const msg of history) {
           const blocks: any[] = [];
@@ -643,70 +656,19 @@ async function startServer() {
           }
         }
         const currentBlocks: any[] = [];
-        if (payload.imageBase64) {
+        if (currentPayload.imageBase64) {
           currentBlocks.push({
             type: 'image',
             mime_type: 'image/png',
-            data: String(payload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+            data: String(currentPayload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
           });
         }
-        currentBlocks.push({ type: 'text', text: buildUserText(payload) });
+        currentBlocks.push({ type: 'text', text: buildUserText(currentPayload) });
         steps.push({ type: 'user_input', content: currentBlocks });
         return steps;
       };
 
-      const webSourcesMap = new Map<string, WebSourceLink>();
-      const addWebSource = (rawUrl?: string, rawTitle?: string) => {
-        const safeUrl = sanitizeWebUrl(rawUrl);
-        if (!safeUrl || webSourcesMap.has(safeUrl)) return;
-        let fallbackTitle = safeUrl;
-        try {
-          fallbackTitle = new URL(safeUrl).hostname.replace(/^www\./, '');
-        } catch {
-          // keep safeUrl
-        }
-        webSourcesMap.set(safeUrl, {
-          url: safeUrl,
-          title: (rawTitle || '').trim() || fallbackTitle
-        });
-      };
-
-      let answer = '';
-      try {
-        const interaction = await ai.interactions.create({
-          model: geminiModel,
-          input: buildInteractionSteps(),
-          system_instruction: systemPrompt,
-          ...(webSearchAllowed ? { tools: [{ type: 'google_search' as const }] } : {}),
-          store: false
-        });
-
-        answer = (interaction.output_text || '').trim();
-        for (const step of interaction.steps ?? []) {
-          if (step.type === 'model_output') {
-            for (const block of step.content ?? []) {
-              if (block.type === 'text') {
-                for (const ann of (block as any).annotations ?? []) {
-                  if (ann.type === 'url_citation' && ann.url) {
-                    addWebSource(ann.url, ann.title);
-                  }
-                }
-              }
-            }
-          } else if (step.type === 'google_search_result') {
-            for (const r of (step as any).result ?? []) {
-              if (r?.url) addWebSource(r.url, r.title);
-            }
-          }
-        }
-      } catch (interactionErr: any) {
-        const msg = String(interactionErr?.message || '');
-        // Do not mask authentication, quota, or permission errors; only fallback if Interactions endpoint is unsupported for a custom model
-        if (
-          /API_KEY|API key|PERMISSION_DENIED|RESOURCE_EXHAUSTED|403|429/i.test(msg)
-        ) {
-          throw interactionErr;
-        }
+      const buildGenerateContents = (currentPayload: any) => {
         const contents: any[] = [];
         for (const h of history) {
           const parts: any[] = [];
@@ -725,29 +687,130 @@ async function startServer() {
           }
         }
         const currentParts: any[] = [];
-        if (payload.imageBase64) {
+        if (currentPayload.imageBase64) {
           currentParts.push({
             inlineData: {
               mimeType: 'image/png',
-              data: String(payload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+              data: String(currentPayload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
             }
           });
         }
-        currentParts.push({ text: buildUserText(payload) });
+        currentParts.push({ text: buildUserText(currentPayload) });
         contents.push({ role: 'user', parts: currentParts });
+        return contents;
+      };
 
-        const response = await ai.models.generateContent({
-          model: geminiModel,
-          contents,
-          config: {
-            systemInstruction: systemPrompt,
-            ...(webSearchAllowed ? { tools: [{ googleSearch: {} }] } : {})
-          }
+      const webSourcesMap = new Map<string, WebSourceLink>();
+      const addWebSource = (rawUrl?: string, rawTitle?: string) => {
+        const safeUrl = sanitizeWebUrl(rawUrl);
+        if (!safeUrl || webSourcesMap.has(safeUrl)) return;
+        let fallbackTitle = safeUrl;
+        try {
+          fallbackTitle = new URL(safeUrl).hostname.replace(/^www\./, '');
+        } catch {
+          // keep safeUrl
+        }
+        webSourcesMap.set(safeUrl, {
+          url: safeUrl,
+          title: (rawTitle || '').trim() || fallbackTitle
         });
-        answer = (response.text || '').trim();
-        const chunks = (response as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-        for (const ch of chunks) {
-          if (ch?.web?.uri) addWebSource(ch.web.uri, ch.web.title);
+      };
+
+      const runGeminiCall = async (currentPayload: any, useGoogleSearchTool: boolean): Promise<string> => {
+        try {
+          const interaction = await ai.interactions.create({
+            model: geminiModel,
+            input: buildInteractionSteps(currentPayload),
+            system_instruction: systemPrompt,
+            ...(useGoogleSearchTool ? { tools: [{ type: 'google_search' as const }] } : {}),
+            store: false
+          });
+
+          const textOut = (interaction.output_text || '').trim();
+          for (const step of interaction.steps ?? []) {
+            if (step.type === 'model_output') {
+              for (const block of step.content ?? []) {
+                if (block.type === 'text') {
+                  for (const ann of (block as any).annotations ?? []) {
+                    if (ann.type === 'url_citation' && ann.url) {
+                      addWebSource(ann.url, ann.title);
+                    }
+                  }
+                }
+              }
+            } else if (step.type === 'google_search_result') {
+              for (const r of (step as any).result ?? []) {
+                if (r?.url) addWebSource(r.url, r.title);
+              }
+            }
+          }
+          return textOut;
+        } catch (interactionErr: any) {
+          const msg = String(interactionErr?.message || '');
+          // Do not mask authentication, quota, or permission errors; only fallback to generateContent if Interactions endpoint is unsupported for a custom model
+          if (/API_KEY|API key|PERMISSION_DENIED|RESOURCE_EXHAUSTED|quota|rate.?limit|403|429/i.test(msg)) {
+            throw interactionErr;
+          }
+          const response = await ai.models.generateContent({
+            model: geminiModel,
+            contents: buildGenerateContents(currentPayload),
+            config: {
+              systemInstruction: systemPrompt,
+              ...(useGoogleSearchTool ? { tools: [{ googleSearch: {} }] } : {})
+            }
+          });
+          const chunks = (response as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+          for (const ch of chunks) {
+            if (ch?.web?.uri) addWebSource(ch.web.uri, ch.web.title);
+          }
+          return (response.text || '').trim();
+        }
+      };
+
+      const isRateOrQuotaErr = (err: any) =>
+        /RESOURCE_EXHAUSTED|quota|rate.?limit|too many requests|429/i.test(String(err?.message || ''));
+
+      let answer = '';
+      try {
+        answer = await runGeminiCall(payload, webSearchAllowed);
+      } catch (firstErr: any) {
+        if (!isRateOrQuotaErr(firstErr)) throw firstErr;
+
+        // Graceful fallback when native google_search grounding or large full-paper context hits a 429 / TPM quota:
+        // 1) Switch web search to free OpenAlex/Crossref/arXiv lookup (zero Google Search grounding quota)
+        // 2) Condense very large fullPaperContext to stay within free-tier TPM limits
+        let fallbackPayload = payload;
+        if (typeof fallbackPayload.fullPaperContext === 'string' && fallbackPayload.fullPaperContext.length > 36000) {
+          fallbackPayload = {
+            ...fallbackPayload,
+            fullPaperContext: `${fallbackPayload.fullPaperContext.slice(0, 26000)}\n\n[...condensed to stay within API token-per-minute limits...]`
+          };
+        }
+        if (webSearchAllowed) {
+          try {
+            const webLookup = await searchAcademicWeb({
+              prompt: payload.prompt,
+              quoteText: payload.quoteText,
+              matchedReferences: payload.matchedReferences
+            });
+            if (webLookup.results.length > 0) {
+              fallbackPayload = { ...fallbackPayload, webSearchResults: webLookup.results };
+              for (const ws of webLookup.webSources) {
+                addWebSource(ws.url, ws.title);
+              }
+            }
+          } catch {
+            // proceed without external snippets
+          }
+        }
+
+        try {
+          answer = await runGeminiCall(fallbackPayload, false);
+        } catch (retryErr: any) {
+          const baseMsg = retryErr?.message || firstErr?.message || 'Gemini rate limit exceeded.';
+          throw new Error(
+            `${baseMsg} (Using ${keyLabel}, model "${geminiModel}". Note: Google enforces Gemini quotas per Google Cloud project—keys in the same project share one limit, and some models/search grounding require a billed project or switching to gemini-2.5-flash / gemini-2.5-flash-lite.)`
+          );
         }
       }
 
@@ -830,7 +893,7 @@ ${textExcerpt || ''}`;
         return res.json({ ok: true, result: parsed });
       }
 
-      const ai = getGeminiClient(key);
+      const { ai } = getGeminiClient(key);
       const cleanedVerifyModel = String(activeModel || '').trim().replace(/^models\//i, '');
       const verifyGeminiModel = /^[a-zA-Z0-9._-]{2,100}$/.test(cleanedVerifyModel)
         ? cleanedVerifyModel

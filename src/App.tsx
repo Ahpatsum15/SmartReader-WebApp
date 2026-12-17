@@ -21,7 +21,8 @@ import {
   FolderTree,
   Layers,
   GraduationCap,
-  BookOpen
+  BookOpen,
+  FileText
 } from 'lucide-react';
 import PdfViewer from './components/PdfViewer';
 import ChatPanel from './components/ChatPanel';
@@ -34,10 +35,12 @@ import ZoteroModal from './components/ZoteroModal';
 import KnowledgeBaseModal from './components/KnowledgeBaseModal';
 import StudyModal from './components/StudyModal';
 import PrerequisitesModal from './components/PrerequisitesModal';
+import PaperSummaryModal, { type CachedPaperSummary } from './components/PaperSummaryModal';
 import { getProviderMeta } from './utils/providers';
 import { bridge, type AppConfig } from './utils/bridge';
 import { getBaseName, MOD_LABEL } from './utils/platform';
 import { matchRelevantReferences } from './utils/promptBuilder';
+import { buildFullPaperContext } from './utils/fullPaperContext';
 import {
   analyzePdfDocument,
   extractFigureContextFromPages,
@@ -144,6 +147,8 @@ export default function App() {
   const [showKB, setShowKB] = useState(false);
   const [showStudy, setShowStudy] = useState(false);
   const [showPrerequisites, setShowPrerequisites] = useState(false);
+  const [showPaperSummary, setShowPaperSummary] = useState(false);
+  const paperSummariesRef = useRef(new Map<string, CachedPaperSummary>());
   const [toastMsg, setToastMsg] = useState('');
 
   const [activeSelection, setActiveSelection] = useState<any>(null);
@@ -1113,8 +1118,12 @@ export default function App() {
     try {
       const combinedQuery = [prompt, quoteText].filter(Boolean).join(' ').slice(0, 600);
       const retrievedPassages = ragIndexRef.current
-        ? queryPaperRag(ragIndexRef.current, combinedQuery, 5)
+        ? queryPaperRag(ragIndexRef.current, combinedQuery, 8)
         : [];
+      const fullPaperDoc = buildFullPaperContext(extractedPagesRef.current, analysis, {
+        provider: activeProviderId,
+        currentPage: page || currentPage
+      });
       const matchedReferences = matchRelevantReferences(
         analysis?.references,
         prompt,
@@ -1136,6 +1145,7 @@ export default function App() {
         imageBase64,
         page: page || currentPage,
         pageContext,
+        fullPaperContext: fullPaperDoc.text || undefined,
         mode: activeMode,
         depth: activeDepth,
         webSearch: webSearchEnabled && webSearchAllowedByPrivacy,
@@ -1370,6 +1380,14 @@ export default function App() {
       setActiveSelection((prev: any) => (prev?.imageBase64 ? null : prev));
     }
     setShowSettings(false);
+    const savedProvider = saved.provider || 'gemini';
+    const savedProviderMeta = getProviderMeta(savedProvider);
+    const suffix = saved.providers?.[savedProvider]?.apiKeySuffix;
+    showToast(
+      suffix
+        ? `Saved ${savedProviderMeta.name} settings (key …${suffix})`
+        : `Saved ${savedProviderMeta.name} settings`
+    );
   };
 
   const handleDeleteConversations = async () => {
@@ -1575,6 +1593,17 @@ export default function App() {
             </button>
             {showTools && (
               <div className="tools-menu" role="menu" aria-label="Research tools">
+                <button
+                  role="menuitem"
+                  disabled={!filePath}
+                  onClick={() => {
+                    setShowPaperSummary(true);
+                    setShowTools(false);
+                  }}
+                >
+                  <FileText size={15} />
+                  Paper Summary
+                </button>
                 <button
                   role="menuitem"
                   onClick={() => {
@@ -1796,6 +1825,8 @@ export default function App() {
               providerName={activeProviderMeta.name}
               modelName={activeModelName}
               ragStatus={ragStatus}
+              totalPages={numPages}
+              fullPaperReady={!isAnalyzing && extractedPagesRef.current.length > 0}
               mode={explanationMode}
               depth={explanationDepth}
               webSearchEnabled={
@@ -2005,6 +2036,42 @@ export default function App() {
           filePath={filePath}
           analysis={analysis}
           onClose={() => setShowPrerequisites(false)}
+        />
+      )}
+
+      {showPaperSummary && (
+        <PaperSummaryModal
+          filePath={filePath}
+          paperTitle={analysis?.metadata?.title || fileName}
+          authors={analysis?.metadata?.authors || ''}
+          numPages={numPages}
+          sectionsCount={analysis?.sections?.length || 0}
+          isAnalyzing={isAnalyzing}
+          providerName={activeProviderMeta.name}
+          modelName={activeModelName}
+          initialSummary={filePath ? paperSummariesRef.current.get(filePath) || null : null}
+          buildFullPaper={() =>
+            buildFullPaperContext(extractedPagesRef.current, analysis, {
+              provider: activeProviderId,
+              currentPage: 1
+            })
+          }
+          onSummaryChange={(draft) => {
+            if (!filePath) return;
+            if (draft) paperSummariesRef.current.set(filePath, draft);
+            else paperSummariesRef.current.delete(filePath);
+          }}
+          onOpenNoteInNotebook={(noteId) => {
+            setShowPaperSummary(false);
+            setNotebookInitialNoteId(noteId);
+            setShowNotebook(true);
+          }}
+          onSendToObsidian={(payload) => {
+            setShowPaperSummary(false);
+            setObsidianPayload(payload);
+          }}
+          onToast={showToast}
+          onClose={() => setShowPaperSummary(false)}
         />
       )}
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Github, ExternalLink } from 'lucide-react';
+import { Github, ExternalLink, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { PROVIDERS, getProviderMeta } from '../utils/providers';
+import { isElectronEnv } from '../utils/platform';
 import type { AppConfig } from '../utils/bridge';
 
 interface SettingsModalProps {
@@ -20,10 +21,13 @@ export default function SettingsModal({
   onSave,
   onClose
 }: SettingsModalProps) {
+  const isElectron = isElectronEnv();
   const [provider, setProvider] = useState(config?.provider || 'gemini');
   const [tab, setTab] = useState<'provider' | 'privacy'>('provider');
   const [saveError, setSaveError] = useState('');
   const [privacyDocs, setPrivacyDocs] = useState(openDocs);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [clearedKeys, setClearedKeys] = useState<Record<string, boolean>>({});
 
   const [privacy, setPrivacy] = useState(() => ({
     processingMode: 'cloud' as 'cloud' | 'local-only',
@@ -68,6 +72,10 @@ export default function SettingsModal({
 
   const meta = getProviderMeta(provider);
   const current = providersState[provider] || { model: meta.defaultModel, baseUrl: meta.defaultBaseUrl || '', apiKey: '' };
+  const savedProviderMeta = config?.providers?.[provider];
+  const hasSavedKey = Boolean(savedProviderMeta?.hasApiKey) && !clearedKeys[provider];
+  const savedKeySuffix = !clearedKeys[provider] ? savedProviderMeta?.apiKeySuffix || '' : '';
+  const savedKeySource = savedProviderMeta?.credentialSource || '';
   const savedCustomModels = customModelsByProvider[provider] || [];
   const allPresetAndSavedIds = new Set([...meta.models.map((m) => m.id), ...savedCustomModels]);
   const isKnownModel = allPresetAndSavedIds.has(current.model);
@@ -75,6 +83,9 @@ export default function SettingsModal({
     meta.hasBaseUrl || Boolean(useCustomModelInput[provider]) || (!isKnownModel && Boolean(current.model));
 
   const updateCurrent = (patch: Partial<{ model: string; baseUrl: string; apiKey: string }>) => {
+    if (patch.apiKey !== undefined && patch.apiKey.trim()) {
+      setClearedKeys((prev) => (prev[provider] ? { ...prev, [provider]: false } : prev));
+    }
     setProvidersState((prev) => ({
       ...prev,
       [provider]: { ...prev[provider], ...patch }
@@ -105,13 +116,26 @@ export default function SettingsModal({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveError('');
-    const normalizedProviders: Record<string, { model: string; baseUrl?: string; apiKey?: string }> = {};
+    const normalizedProviders: Record<
+      string,
+      { model: string; baseUrl?: string; apiKey?: string; clearApiKey?: boolean }
+    > = {};
     const updatedCustomModels: Record<string, string[]> = { ...customModelsByProvider };
     let customModelsChanged = false;
     for (const [pid, cfg] of Object.entries(providersState)) {
       const providerMeta = getProviderMeta(pid);
       const cleanedModel = (cfg.model || '').trim().replace(/^models\//i, '') || providerMeta.defaultModel;
-      normalizedProviders[pid] = { ...cfg, model: cleanedModel };
+      const trimmedKey = (cfg.apiKey || '').trim();
+      const wasSaved = Boolean(config?.providers?.[pid]?.hasApiKey);
+      const shouldClearKey =
+        Boolean(clearedKeys[pid] && !trimmedKey) || (!isElectron && wasSaved && !trimmedKey);
+
+      normalizedProviders[pid] = {
+        ...cfg,
+        model: cleanedModel,
+        apiKey: trimmedKey,
+        ...(shouldClearKey ? { clearApiKey: true } : {})
+      };
       if (!providerMeta.hasBaseUrl && !providerMeta.models.some((m) => m.id === cleanedModel)) {
         const existingList = updatedCustomModels[pid] || [];
         if (!existingList.includes(cleanedModel)) {
@@ -175,6 +199,7 @@ export default function SettingsModal({
                 onChange={(e) => {
                   setProvider(e.target.value);
                   setNewCustomModelDraft('');
+                  setShowApiKey(false);
                 }}
               >
                 {Object.values(PROVIDERS).map((p) => (
@@ -186,21 +211,70 @@ export default function SettingsModal({
             </div>
 
             <div className="field">
-              <label>API Key ({meta.name})</label>
-              <input
-                type="password"
-                placeholder={
-                  config?.providers?.[provider]?.hasApiKey
-                    ? 'Saved securely in OS keyring (leave blank to keep, or enter new key)'
-                    : provider === 'gemini'
-                    ? 'Enter your Gemini API Key (AIza...)'
-                    : 'Enter API Key'
-                }
-                value={current.apiKey || ''}
-                onChange={(e) => updateCurrent({ apiKey: e.target.value })}
-              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <label style={{ marginBottom: 0 }}>API Key ({meta.name})</label>
+                {hasSavedKey ? (
+                  <span style={{ fontSize: 11, color: '#86efac' }}>
+                    Active: {savedKeySuffix ? `…${savedKeySuffix}` : 'Saved'}
+                    {savedKeySource === 'environment'
+                      ? ' (env)'
+                      : savedKeySource === 'os-keyring'
+                      ? ' (keyring)'
+                      : ''}
+                  </span>
+                ) : (
+                  <span style={{ fontSize: 11, color: '#9aa4b8' }}>
+                    {clearedKeys[provider] ? 'Will be cleared on Save' : 'Not set'}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <input
+                  type={showApiKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  style={{ flex: 1 }}
+                  placeholder={
+                    hasSavedKey
+                      ? savedKeySuffix
+                        ? `Saved (…${savedKeySuffix}) — paste a new key to replace`
+                        : 'Saved — paste a new key to replace'
+                      : provider === 'gemini'
+                      ? 'Enter your Gemini API Key (AIza...)'
+                      : 'Enter API Key'
+                  }
+                  value={current.apiKey || ''}
+                  onChange={(e) => updateCurrent({ apiKey: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  onClick={() => setShowApiKey((v) => !v)}
+                  title={showApiKey ? 'Hide API key' : 'Show API key'}
+                >
+                  {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+                {(hasSavedKey || Boolean((current.apiKey || '').trim())) && (
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    onClick={() => {
+                      updateCurrent({ apiKey: '' });
+                      setClearedKeys((prev) => ({ ...prev, [provider]: true }));
+                    }}
+                    title="Clear saved API key"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
               <small style={{ color: '#9aa4b8', fontSize: 11, marginTop: 4, display: 'block' }}>
-                Stored locally in your browser. Used for your requests so you work with your own credits.
+                {isElectron
+                  ? 'Encrypted in your OS keyring. Paste a new key and click Save Settings to switch immediately.'
+                  : 'Stored locally in your browser. Paste a new key and click Save Settings to switch immediately.'}
+                {provider === 'gemini'
+                  ? ' Note: Gemini enforces free-tier rate limits per Google Cloud project—keys in the same project share one quota.'
+                  : ''}
               </small>
             </div>
 

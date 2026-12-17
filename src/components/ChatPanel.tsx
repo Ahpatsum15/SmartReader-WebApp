@@ -97,6 +97,8 @@ interface ChatPanelProps {
   providerName: string;
   modelName: string;
   ragStatus: { state: string; chunkCount: number };
+  totalPages?: number;
+  fullPaperReady?: boolean;
   mode: string;
   depth: string;
   webSearchEnabled?: boolean;
@@ -122,6 +124,8 @@ export default function ChatPanel({
   providerName,
   modelName,
   ragStatus,
+  totalPages = 0,
+  fullPaperReady = false,
   mode,
   depth,
   webSearchEnabled = true,
@@ -164,11 +168,20 @@ export default function ChatPanel({
           <span className="provider-pill" title={modelName}>
             {providerName}
           </span>
-          {ragStatus?.state === 'indexing' && <span className="rag-pill indexing">Indexing…</span>}
-          {ragStatus?.state === 'ready' && (
-            <span className="rag-pill ready" title="Paper-aware retrieval active">
-              {ragStatus.chunkCount} chunks
+          {ragStatus?.state === 'indexing' && <span className="rag-pill indexing">Reading paper…</span>}
+          {fullPaperReady && totalPages > 0 ? (
+            <span
+              className="rag-pill ready"
+              title={`Full-paper context active: AI answers across all ${totalPages} pages (${ragStatus?.chunkCount || 0} indexed sections)`}
+            >
+              Full paper · {totalPages}p
             </span>
+          ) : (
+            ragStatus?.state === 'ready' && (
+              <span className="rag-pill ready" title="Paper-aware retrieval active">
+                {ragStatus.chunkCount} chunks
+              </span>
+            )
           )}
         </div>
         {messages.length > 0 && (
@@ -181,7 +194,7 @@ export default function ChatPanel({
       <div className="chat-messages">
         {messages.length === 0 ? (
           <div className="chat-empty">
-            Ask any question about the paper below, ask about a <strong>cited paper</strong> (Web
+            Ask any question across the <strong>entire paper</strong>, ask about a <strong>cited paper</strong> (Web
             Search looks it up automatically when enabled), or highlight text / use{' '}
             <strong>Area Snip</strong> (<span className="kbd">Shift+Drag</span>).
           </div>

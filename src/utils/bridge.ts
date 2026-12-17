@@ -38,6 +38,8 @@ export interface AppConfig {
       baseUrl?: string;
       apiKey?: string;
       hasApiKey?: boolean;
+      apiKeySuffix?: string;
+      clearApiKey?: boolean;
       credentialSource?: string;
     }
   >;
@@ -59,6 +61,36 @@ export interface AppConfig {
     userId?: string;
     apiKey?: string;
     hasApiKey?: boolean;
+  };
+}
+
+function normalizeWebProviderConfig(
+  base: { model: string; baseUrl?: string; apiKey?: string },
+  incoming?: {
+    model?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    credentialSource?: string;
+  }
+) {
+  const prevKey = typeof base.apiKey === 'string' ? base.apiKey.trim() : '';
+  let nextKey = prevKey;
+  if (incoming?.clearApiKey) {
+    nextKey = '';
+  } else if (typeof incoming?.apiKey === 'string') {
+    const trimmed = incoming.apiKey.trim();
+    if (trimmed) {
+      nextKey = trimmed;
+    }
+  }
+  return {
+    model: incoming?.model || base.model,
+    baseUrl: incoming?.baseUrl !== undefined ? incoming.baseUrl : base.baseUrl,
+    apiKey: nextKey,
+    hasApiKey: Boolean(nextKey),
+    apiKeySuffix: nextKey.length >= 6 ? nextKey.slice(-4) : '',
+    credentialSource: nextKey ? 'browser-storage' : 'none'
   };
 }
 
@@ -96,13 +128,19 @@ export const bridge = {
     if (el?.getConfig) return el.getConfig();
     const saved = readJson<Partial<AppConfig>>('config', {});
     const def = defaultAppConfig();
+    const providerIds = new Set([
+      ...Object.keys(def.providers),
+      ...Object.keys(saved.providers || {})
+    ]);
+    const providers: AppConfig['providers'] = {};
+    for (const pid of providerIds) {
+      const base = def.providers[pid] || { model: 'default' };
+      providers[pid] = normalizeWebProviderConfig(base, saved.providers?.[pid]);
+    }
     return {
       ...def,
       ...saved,
-      providers: {
-        ...def.providers,
-        ...(saved.providers || {})
-      },
+      providers,
       privacy: {
         ...def.privacy,
         ...(saved.privacy || {}),
@@ -120,10 +158,19 @@ export const bridge = {
     const el = getElectron();
     if (el?.saveConfig) return el.saveConfig(patch);
     const current = await this.getConfig();
+    const providerIds = new Set([
+      ...Object.keys(current.providers),
+      ...Object.keys(patch.providers || {})
+    ]);
+    const providers: AppConfig['providers'] = {};
+    for (const pid of providerIds) {
+      const base = current.providers[pid] || { model: 'default' };
+      providers[pid] = normalizeWebProviderConfig(base, patch.providers?.[pid]);
+    }
     const merged: AppConfig = {
       ...current,
       ...patch,
-      providers: { ...current.providers, ...(patch.providers || {}) },
+      providers,
       privacy: {
         ...current.privacy,
         ...(patch.privacy || {}),
@@ -133,7 +180,14 @@ export const bridge = {
         }
       },
       obsidian: { ...current.obsidian, ...(patch.obsidian || {}) },
-      zotero: { ...current.zotero, ...(patch.zotero || {}) }
+      zotero: {
+        ...current.zotero,
+        ...(patch.zotero || {}),
+        apiKey:
+          patch.zotero?.apiKey !== undefined
+            ? patch.zotero.apiKey.trim()
+            : current.zotero?.apiKey
+      }
     };
     writeJson('config', merged);
     return merged;
@@ -260,7 +314,7 @@ export const bridge = {
     webSources?: Array<{ url: string; title: string }>;
   }> {
     const el = getElectron();
-    if (el?.askAI && !payload.filePath?.startsWith?.('web://')) {
+    if (el?.askAI) {
       return el.askAI(payload);
     }
     const cfg = await this.getConfig();
@@ -274,7 +328,7 @@ export const bridge = {
         provider,
         model: pCfg.model,
         baseUrl: pCfg.baseUrl,
-        apiKey: pCfg.apiKey,
+        apiKey: (pCfg.apiKey || '').trim(),
         providers: cfg.providers,
         systemPrompt: cfg.systemPrompt,
         privacy: cfg.privacy
@@ -303,7 +357,7 @@ export const bridge = {
         provider,
         model: pCfg.model,
         baseUrl: pCfg.baseUrl,
-        apiKey: pCfg.apiKey,
+        apiKey: (pCfg.apiKey || '').trim(),
         providers: cfg.providers,
         privacy: cfg.privacy
       })

@@ -150,21 +150,37 @@ function writeConfigFile(config, { discardUnencryptableSecrets = false } = {}) {
   const stored = JSON.parse(JSON.stringify(config));
   delete stored.apiKey;
   for (const [id, provider] of Object.entries(stored.providers || {})) {
-    const secret = provider.apiKey || '';
+    const secret = String(provider.apiKey || '').trim();
     const existingEncrypted = provider.apiKeyEncrypted || '';
     delete provider.apiKey;
     delete provider.clearApiKey;
+    delete provider.apiKeySuffix;
+    delete provider.hasApiKey;
+    delete provider.credentialSource;
     const envKey = { gemini: 'GEMINI_API_KEY', openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', openrouter: 'OPENROUTER_API_KEY' }[id];
     const isEnvSecret = Boolean(envKey && process.env[envKey] && secret === process.env[envKey]);
     if (secret && !canEncryptSecrets() && !isEnvSecret && !discardUnencryptableSecrets) throw new Error('Secure credential storage is unavailable; refusing to write a credential in plaintext.');
-    provider.apiKeyEncrypted = secret && canEncryptSecrets() ? encryptSecret(secret) : (!canEncryptSecrets() && !discardUnencryptableSecrets ? existingEncrypted : '');
+    const encrypted = secret && canEncryptSecrets() ? encryptSecret(secret) : (!canEncryptSecrets() && !discardUnencryptableSecrets ? existingEncrypted : '');
+    provider.apiKeyEncrypted = encrypted;
+    if (config.providers?.[id]) {
+      config.providers[id].apiKey = secret;
+      config.providers[id].apiKeyEncrypted = encrypted;
+    }
   }
   if (stored.zotero) {
-    const secret = stored.zotero.apiKey || '';
+    const secret = String(stored.zotero.apiKey || '').trim();
     const existingEncrypted = stored.zotero.apiKeyEncrypted || '';
     delete stored.zotero.apiKey;
+    delete stored.zotero.apiKeySuffix;
+    delete stored.zotero.hasApiKey;
+    delete stored.zotero.credentialSource;
     if (secret && !canEncryptSecrets() && !discardUnencryptableSecrets) throw new Error('Secure credential storage is unavailable; refusing to write a credential in plaintext.');
-    stored.zotero.apiKeyEncrypted = secret && canEncryptSecrets() ? encryptSecret(secret) : (!canEncryptSecrets() && !discardUnencryptableSecrets ? existingEncrypted : '');
+    const encrypted = secret && canEncryptSecrets() ? encryptSecret(secret) : (!canEncryptSecrets() && !discardUnencryptableSecrets ? existingEncrypted : '');
+    stored.zotero.apiKeyEncrypted = encrypted;
+    if (config.zotero) {
+      config.zotero.apiKey = secret;
+      config.zotero.apiKeyEncrypted = encrypted;
+    }
   }
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
   const tempPath = `${CONFIG_PATH}.${process.pid}.tmp`;
@@ -177,9 +193,23 @@ function publicConfig(config) {
   const safe = redactConfigSecrets(config);
   const envNames = { gemini: 'GEMINI_API_KEY', openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', openrouter: 'OPENROUTER_API_KEY' };
   for (const [id, provider] of Object.entries(safe.providers || {})) {
-    provider.credentialSource = process.env[envNames[id]] ? 'environment' : (config.providers?.[id]?.apiKeyEncrypted ? 'os-keyring' : 'none');
+    const rawKey = String(config.providers?.[id]?.apiKey || '').trim();
+    const envVal = envNames[id] ? String(process.env[envNames[id]] || '').trim() : '';
+    const hasKeyring = Boolean(config.providers?.[id]?.apiKeyEncrypted);
+    provider.credentialSource = hasKeyring && (!envVal || rawKey !== envVal)
+      ? 'os-keyring'
+      : envVal
+      ? 'environment'
+      : hasKeyring
+      ? 'os-keyring'
+      : 'none';
+    provider.apiKeySuffix = rawKey.length >= 6 ? rawKey.slice(-4) : '';
   }
-  if (safe.zotero) safe.zotero.credentialSource = config.zotero?.apiKeyEncrypted ? 'os-keyring' : 'none';
+  if (safe.zotero) {
+    const rawZ = String(config.zotero?.apiKey || '').trim();
+    safe.zotero.credentialSource = config.zotero?.apiKeyEncrypted ? 'os-keyring' : 'none';
+    safe.zotero.apiKeySuffix = rawZ.length >= 6 ? rawZ.slice(-4) : '';
+  }
   return safe;
 }
 
@@ -244,13 +274,33 @@ function saveConfig(newConfig) {
   const nextProviders = { ...current.providers };
   for (const [id, update] of Object.entries(newConfig.providers || {})) {
     const prior = nextProviders[id] || {};
+    const trimmedKey = typeof update.apiKey === 'string' ? update.apiKey.trim() : '';
     const provider = { ...prior, ...update };
-    if (update.clearApiKey) { provider.apiKey = ''; provider.apiKeyEncrypted = ''; }
-    else if (!update.apiKey) provider.apiKey = prior.apiKey || '';
+    if (update.clearApiKey) {
+      provider.apiKey = '';
+      provider.apiKeyEncrypted = '';
+    } else if (trimmedKey) {
+      provider.apiKey = trimmedKey;
+      provider.apiKeyEncrypted = '';
+    } else {
+      provider.apiKey = prior.apiKey || '';
+      provider.apiKeyEncrypted = prior.apiKeyEncrypted || '';
+    }
+    delete provider.clearApiKey;
     nextProviders[id] = provider;
   }
+  const trimmedZoteroKey = typeof newConfig.zotero?.apiKey === 'string' ? newConfig.zotero.apiKey.trim() : '';
   const nextZotero = { ...current.zotero, ...(newConfig.zotero || {}) };
-  if (!newConfig.zotero?.apiKey) nextZotero.apiKey = current.zotero?.apiKey || '';
+  if (newConfig.zotero?.clearApiKey) {
+    nextZotero.apiKey = '';
+    nextZotero.apiKeyEncrypted = '';
+  } else if (trimmedZoteroKey) {
+    nextZotero.apiKey = trimmedZoteroKey;
+    nextZotero.apiKeyEncrypted = '';
+  } else {
+    nextZotero.apiKey = current.zotero?.apiKey || '';
+    nextZotero.apiKeyEncrypted = current.zotero?.apiKeyEncrypted || '';
+  }
   const merged = {
     ...current,
     ...newConfig,
@@ -258,7 +308,9 @@ function saveConfig(newConfig) {
     zotero: nextZotero,
     privacy: { ...current.privacy, ...(newConfig.privacy || {}), providerPermissions: { ...current.privacy.providerPermissions, ...(newConfig.privacy?.providerPermissions || {}) } }
   };
-  const suppliedSecret = Object.values(newConfig.providers || {}).some(p => p.apiKey) || Boolean(newConfig.zotero?.apiKey);
+  const suppliedSecret =
+    Object.values(newConfig.providers || {}).some((p) => typeof p.apiKey === 'string' && p.apiKey.trim()) ||
+    Boolean(trimmedZoteroKey);
   if (suppliedSecret && !canEncryptSecrets()) {
     const backend = safeStorage.getSelectedStorageBackend?.() || 'unknown';
     throw new Error(`Secure credential storage is unavailable (backend: ${backend}). Keys were not saved; unlock or configure your system keyring.`);
@@ -788,7 +840,10 @@ ipcMain.handle('kb:research', async (_event, payload = {}) => {
   const apiKey = (pCfg.apiKey || '').trim();
   const model = (pCfg.model || '').trim();
   let answer;
-  if (provider === 'gemini') answer = await callGemini({ apiKey, model: model || 'gemini-3-flash-preview', systemPrompt, history: [], current });
+  if (provider === 'gemini') {
+    const gem = await callGemini({ apiKey, model: model || 'gemini-4-hydrogen', systemPrompt, history: [], current });
+    answer = typeof gem === 'string' ? gem : gem.answer;
+  }
   else if (provider === 'anthropic') answer = await callAnthropic({ apiKey, model: model || 'claude-sonnet-4-5', systemPrompt, history: [], current });
   else {
     const baseUrl = provider === 'openai' ? 'https://api.openai.com/v1' : provider === 'openrouter' ? 'https://openrouter.ai/api/v1' : pCfg.baseUrl || 'http://localhost:11434/v1';
@@ -1304,17 +1359,21 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
       `${payload.prompt || ''} ${payload.quoteText || ''}`
     )
   });
-  const history = payload.history || [];
+  const history = Array.isArray(payload.history)
+    ? payload.history.map((m) => (m && typeof m === 'object' ? { ...m, fullPaperContext: undefined } : m))
+    : [];
 
-  // Retrieve relevant passages from indexed paper if available
-  let retrievedPassages = [];
+  // Retrieve relevant passages from indexed paper if available, preserving renderer passages as fallback
+  let retrievedPassages = Array.isArray(payload.retrievedPassages) ? payload.retrievedPassages : [];
   if (payload.filePath && config.privacy?.localIndexing !== false) {
     const indexPath = ragIndexFileFor(payload.filePath);
     if (fs.existsSync(indexPath)) {
       const combinedQuery = [payload.prompt, payload.quoteText].filter(Boolean).join(' ').slice(0, 600);
       try {
-        const ragRes = await runPythonScript(RAG_SCRIPT, ['query', indexPath, combinedQuery, '5']);
-        retrievedPassages = ragRes.passages || [];
+        const ragRes = await runPythonScript(RAG_SCRIPT, ['query', indexPath, combinedQuery, '8']);
+        if (Array.isArray(ragRes.passages) && ragRes.passages.length > 0) {
+          retrievedPassages = ragRes.passages;
+        }
       } catch (err) {
         logFailure('Paper retrieval', err);
       }
@@ -1322,8 +1381,8 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
   }
 
   // Extract figure captions & referencing paragraphs when an image snip is sent
-  let figureContext = null;
-  if (hasImage && payload.filePath && payload.page) {
+  let figureContext = payload.figureContext || null;
+  if (hasImage && payload.filePath && !String(payload.filePath).startsWith('web://') && payload.page) {
     try {
       figureContext = await runPythonScript(MATH_FIG_SCRIPT, [
         'figure-context',
@@ -1361,16 +1420,72 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
 
   let answer = '';
   if (provider === 'gemini') {
-    const geminiRes = await callGemini({
-      apiKey,
-      model: model || 'gemini-4-hydrogen',
-      systemPrompt,
-      history,
-      current: enrichedCurrent,
-      webSearchEnabled: webSearchAllowed
-    });
-    answer = geminiRes.answer;
-    webSources = geminiRes.webSources || [];
+    const activeGeminiModel = model || 'gemini-4-hydrogen';
+    const isRateOrQuotaErr = (err) =>
+      /RESOURCE_EXHAUSTED|quota|rate.?limit|too many requests|429/i.test(String(err?.message || ''));
+    const compactPayloadIfLarge = (cur) => {
+      if (typeof cur.fullPaperContext === 'string' && cur.fullPaperContext.length > 36000) {
+        return {
+          ...cur,
+          fullPaperContext: `${cur.fullPaperContext.slice(0, 26000)}\n\n[...condensed to stay within API token-per-minute limits...]`
+        };
+      }
+      return cur;
+    };
+
+    try {
+      const geminiRes = await callGemini({
+        apiKey,
+        model: activeGeminiModel,
+        systemPrompt,
+        history,
+        current: enrichedCurrent,
+        webSearchEnabled: webSearchAllowed
+      });
+      answer = geminiRes.answer;
+      webSources = geminiRes.webSources || [];
+    } catch (firstErr) {
+      if (!isRateOrQuotaErr(firstErr)) throw firstErr;
+
+      // Fallback 1: If Google Search grounding hit its separate quota/rate limit,
+      // switch to free scholarly web search (OpenAlex/Crossref/arXiv) + plain Gemini.
+      let fallbackCurrent = compactPayloadIfLarge(enrichedCurrent);
+      let fallbackWebSources = [];
+      if (webSearchAllowed) {
+        try {
+          const webLookup = await searchAcademicWeb({
+            prompt: payload.prompt,
+            quoteText: payload.quoteText,
+            matchedReferences: payload.matchedReferences
+          });
+          if (webLookup.results.length > 0) {
+            fallbackCurrent = { ...fallbackCurrent, webSearchResults: webLookup.results };
+            fallbackWebSources = webLookup.webSources;
+          }
+        } catch {
+          // proceed without external snippets
+        }
+      }
+
+      try {
+        const retryRes = await callGemini({
+          apiKey,
+          model: activeGeminiModel,
+          systemPrompt,
+          history,
+          current: fallbackCurrent,
+          webSearchEnabled: false
+        });
+        answer = retryRes.answer;
+        webSources = fallbackWebSources;
+      } catch (retryErr) {
+        const keyHint = apiKey.length >= 6 ? `key …${apiKey.slice(-4)}` : 'configured key';
+        const baseMsg = retryErr?.message || firstErr?.message || 'Gemini rate limit exceeded.';
+        throw new Error(
+          `${baseMsg} (Active ${keyHint}, model "${activeGeminiModel}". Note: Google enforces Gemini quotas per Google Cloud project—keys in the same project share one limit, and some models/search grounding require a billed project or switching to gemini-2.5-flash / gemini-2.5-flash-lite.)`
+        );
+      }
+    }
   } else if (provider === 'openai') {
     answer = await callOpenAICompatible({
       baseUrl: 'https://api.openai.com/v1',
@@ -1474,13 +1589,14 @@ ${payload.textExcerpt || ''}`;
 
   let raw = '';
   if (provider === 'gemini') {
-    raw = await callGemini({
+    const gem = await callGemini({
       apiKey,
       model: model || 'gemini-4-hydrogen',
       systemPrompt: 'Return strictly valid JSON with no markdown fences.',
       history: [],
       current: { prompt }
     });
+    raw = typeof gem === 'string' ? gem : gem.answer;
   } else if (provider === 'anthropic') {
     raw = await callAnthropic({
       apiKey,
