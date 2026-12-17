@@ -23,8 +23,16 @@ export const PROVIDERS: Record<string, ProviderMeta> = {
     keyPlaceholder: 'Enter Gemini API Key (AIza...)',
     defaultModel: 'gemini-4-hydrogen',
     models: [
-      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Flash (Fast & Multimodal)' },
-      { id: 'gemini-3.5-flash-lite', label: 'Gemini Flash Lite (Ultra-fast)' }
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Flash / Hydrogen (Fast & Multimodal)' },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Pro / Neon (STEM, Math & Reasoning)' },
+      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Deep Reasoning & Proofs)' },
+      { id: 'gemini-4-argon', label: 'Gemini 4 Argon' },
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Ultra-fast)' },
+      { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
+      { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite' }
     ]
   },
   openai: {

@@ -250,7 +250,15 @@ export const bridge = {
     return verifyEquationLocally(expr, substitutions);
   },
 
-  async askAI(payload: any): Promise<{ answer: string; provider: string; model: string; sources?: any[] }> {
+  async askAI(
+    payload: any
+  ): Promise<{
+    answer: string;
+    provider: string;
+    model: string;
+    sources?: any[];
+    webSources?: Array<{ url: string; title: string }>;
+  }> {
     const el = getElectron();
     if (el?.askAI && !payload.filePath?.startsWith?.('web://')) {
       return el.askAI(payload);

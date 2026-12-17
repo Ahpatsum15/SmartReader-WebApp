@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { buildSystemPrompt, buildUserText } = require('./promptBuilder.cjs');
+const { sanitizeWebUrl, searchAcademicWeb } = require('./webSearch.cjs');
 const { NotebookStore } = require('./notebook.cjs');
 const obsidian = require('./obsidian.cjs');
 const zotero = require('./zotero.cjs');
@@ -338,6 +339,12 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false
     }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const safe = sanitizeWebUrl(url);
+    if (safe) shell.openExternal(safe).catch(() => {});
+    return { action: 'deny' };
   });
 
   const isDev =
@@ -1107,7 +1114,7 @@ ipcMain.handle('config:save', async (_event, cfg) => {
 
 // Multi-Provider AI Handler (uses buildSystemPrompt & buildUserText from ./promptBuilder.cjs)
 
-async function callGemini({ apiKey, model, systemPrompt, history, current }) {
+async function callGemini({ apiKey, model, systemPrompt, history, current, webSearchEnabled = false }) {
   if (!apiKey) throw new Error('Missing Gemini API key. Open Settings to configure it.');
   const contents = [];
 
@@ -1138,24 +1145,43 @@ async function callGemini({ apiKey, model, systemPrompt, history, current }) {
   currentParts.push({ text: buildUserText(current) });
   contents.push({ role: 'user', parts: currentParts });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const cleanModel = String(model || 'gemini-4-hydrogen').trim().replace(/^models\//i, '') || 'gemini-4-hydrogen';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const body = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents
+  };
+  if (!/^gemini-4-/i.test(cleanModel)) {
+    body.generationConfig = { temperature: 0.3 };
+  }
+  if (webSearchEnabled) {
+    body.tools = [{ google_search: {} }];
+  }
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents,
-      generationConfig: { temperature: 0.3 }
-    })
+    body: JSON.stringify(body)
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `Gemini API error (${res.status})`);
-  return (
+
+  const answer =
     data?.candidates?.[0]?.content?.parts
       ?.map((p) => p.text || '')
       .join('')
-      .trim() || 'No response returned.'
-  );
+      .trim() || 'No response returned.';
+
+  const seenUrls = new Set();
+  const webSources = [];
+  const groundingChunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+  for (const ch of groundingChunks) {
+    const safe = sanitizeWebUrl(ch?.web?.uri);
+    if (safe && !seenUrls.has(safe)) {
+      seenUrls.add(safe);
+      webSources.push({ url: safe, title: (ch?.web?.title || '').trim() || safe });
+    }
+  }
+  return { answer, webSources };
 }
 
 async function callOpenAICompatible({ baseUrl, apiKey, model, systemPrompt, history, current, extraHeaders = {}, requireKey = true }) {
@@ -1262,8 +1288,14 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
   const modeId = payload.mode || 'general';
   const depthId = payload.depth || 'balanced';
   const hasImage = Boolean(payload.imageBase64 || (payload.extraImages && payload.extraImages.length > 0));
+  const webSearchAllowed =
+    payload.webSearch !== false &&
+    config.privacy?.processingMode !== 'local-only' &&
+    config.privacy?.allowCloudRequests === true;
+
   const systemPrompt = buildSystemPrompt(baseSystemPrompt, modeId, depthId, {
     hasImage,
+    webSearchEnabled: webSearchAllowed,
     socraticDifficulty: payload.socraticDifficulty,
     socraticHintLevel: payload.socraticHintLevel,
     socraticAction: payload.socraticAction,
@@ -1304,21 +1336,41 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
     }
   }
 
+  let webSources = [];
+  let webSearchResults = [];
+  if (provider !== 'gemini' && webSearchAllowed) {
+    try {
+      const webLookup = await searchAcademicWeb({
+        prompt: payload.prompt,
+        quoteText: payload.quoteText,
+        matchedReferences: payload.matchedReferences
+      });
+      webSearchResults = webLookup.results;
+      webSources = webLookup.webSources;
+    } catch (err) {
+      logFailure('Scholarly web search', err);
+    }
+  }
+
   const enrichedCurrent = {
     ...payload,
     retrievedPassages,
-    figureContext
+    figureContext,
+    webSearchResults
   };
 
   let answer = '';
   if (provider === 'gemini') {
-    answer = await callGemini({
+    const geminiRes = await callGemini({
       apiKey,
-      model: model || 'gemini-3-flash-preview',
+      model: model || 'gemini-4-hydrogen',
       systemPrompt,
       history,
-      current: enrichedCurrent
+      current: enrichedCurrent,
+      webSearchEnabled: webSearchAllowed
     });
+    answer = geminiRes.answer;
+    webSources = geminiRes.webSources || [];
   } else if (provider === 'openai') {
     answer = await callOpenAICompatible({
       baseUrl: 'https://api.openai.com/v1',
@@ -1368,7 +1420,7 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
     });
   }
 
-  return { answer, provider, model, sources: retrievedPassages };
+  return { answer, provider, model, sources: retrievedPassages, webSources };
 });
 
 ipcMain.handle('app:getSamplePaper', () => {

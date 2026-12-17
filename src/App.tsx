@@ -37,6 +37,7 @@ import PrerequisitesModal from './components/PrerequisitesModal';
 import { getProviderMeta } from './utils/providers';
 import { bridge, type AppConfig } from './utils/bridge';
 import { getBaseName, MOD_LABEL } from './utils/platform';
+import { matchRelevantReferences } from './utils/promptBuilder';
 import {
   analyzePdfDocument,
   extractFigureContextFromPages,
@@ -150,6 +151,14 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [explanationMode, setExplanationMode] = useState('general');
   const [explanationDepth, setExplanationDepth] = useState('balanced');
+  const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('smart_reader_web_search');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [socraticState, setSocraticState] = useState<any>({ difficulty: 'standard', hintLevel: 0 });
 
   const [showChat, setShowChat] = useState(true);
@@ -1106,10 +1115,18 @@ export default function App() {
       const retrievedPassages = ragIndexRef.current
         ? queryPaperRag(ragIndexRef.current, combinedQuery, 5)
         : [];
+      const matchedReferences = matchRelevantReferences(
+        analysis?.references,
+        prompt,
+        quoteText || ''
+      );
       const figureContext =
         imageBase64 && extractedPagesRef.current.length > 0
           ? extractFigureContextFromPages(extractedPagesRef.current, page || currentPage, prompt)
           : null;
+      const webSearchAllowedByPrivacy =
+        config?.privacy?.processingMode !== 'local-only' &&
+        config?.privacy?.allowCloudRequests !== false;
 
       const res = await bridge.askAI({
         filePath,
@@ -1121,7 +1138,9 @@ export default function App() {
         pageContext,
         mode: activeMode,
         depth: activeDepth,
+        webSearch: webSearchEnabled && webSearchAllowedByPrivacy,
         retrievedPassages,
+        matchedReferences,
         figureContext,
         socraticDifficulty: socraticState.difficulty,
         socraticHintLevel:
@@ -1143,7 +1162,8 @@ export default function App() {
           providerName: activeProviderMeta.name,
           modeLabel: modeObj.label,
           page: page || currentPage,
-          sources: res.sources || retrievedPassages
+          sources: res.sources || retrievedPassages,
+          webSources: res.webSources || []
         }
       ]);
 
@@ -1778,6 +1798,26 @@ export default function App() {
               ragStatus={ragStatus}
               mode={explanationMode}
               depth={explanationDepth}
+              webSearchEnabled={
+                webSearchEnabled &&
+                config?.privacy?.processingMode !== 'local-only' &&
+                config?.privacy?.allowCloudRequests !== false
+              }
+              webSearchBlockedByPrivacy={
+                config?.privacy?.processingMode === 'local-only' ||
+                config?.privacy?.allowCloudRequests === false
+              }
+              onToggleWebSearch={() => {
+                setWebSearchEnabled((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem('smart_reader_web_search', String(next));
+                  } catch {
+                    // ignore storage errors
+                  }
+                  return next;
+                });
+              }}
               socraticState={socraticState}
               onChangeMode={setExplanationMode}
               onChangeDepth={setExplanationDepth}

@@ -1,7 +1,68 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Trash2, Sparkles, ChevronDown, ChevronRight, BookmarkPlus, ExternalLink } from 'lucide-react';
+import {
+  Send,
+  Trash2,
+  Sparkles,
+  ChevronDown,
+  ChevronRight,
+  BookmarkPlus,
+  ExternalLink,
+  Globe
+} from 'lucide-react';
 import { renderMarkdownWithMath } from '../utils/markdown';
 import modesData from '../../shared/explanationModes.json';
+
+function safeWebHref(rawUrl?: string): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getHostnameLabel(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
+function WebSourcesList({ webSources }: { webSources?: Array<{ url: string; title?: string }> }) {
+  const valid = (webSources || [])
+    .map((s) => ({ url: safeWebHref(s?.url), title: (s?.title || '').trim() }))
+    .filter((s): s is { url: string; title: string } => Boolean(s.url));
+
+  if (valid.length === 0) return null;
+
+  return (
+    <div className="web-sources-box">
+      <div className="web-sources-head">
+        <Globe size={12} />
+        <span>Web Sources ({valid.length})</span>
+      </div>
+      <div className="web-sources-links">
+        {valid.map((src, idx) => (
+          <a
+            key={`${src.url}-${idx}`}
+            href={src.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="web-source-link"
+            title={src.url}
+          >
+            <span className="web-source-title">{src.title || getHostnameLabel(src.url)}</span>
+            <span className="web-source-host">{getHostnameLabel(src.url)}</span>
+            <ExternalLink size={11} style={{ flexShrink: 0 }} />
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function SourcesDrawer({ sources, onJumpToPage }: { sources?: any[]; onJumpToPage: (p: number) => void }) {
   const [open, setOpen] = useState(false);
@@ -38,6 +99,9 @@ interface ChatPanelProps {
   ragStatus: { state: string; chunkCount: number };
   mode: string;
   depth: string;
+  webSearchEnabled?: boolean;
+  webSearchBlockedByPrivacy?: boolean;
+  onToggleWebSearch?: () => void;
   socraticState: any;
   onChangeMode: (mode: string) => void;
   onChangeDepth: (depth: string) => void;
@@ -60,6 +124,9 @@ export default function ChatPanel({
   ragStatus,
   mode,
   depth,
+  webSearchEnabled = true,
+  webSearchBlockedByPrivacy = false,
+  onToggleWebSearch,
   socraticState,
   onChangeMode,
   onChangeDepth,
@@ -114,9 +181,9 @@ export default function ChatPanel({
       <div className="chat-messages">
         {messages.length === 0 ? (
           <div className="chat-empty">
-            Ask any question about the paper below, or highlight text / use{' '}
-            <strong>Area Snip</strong> (<span className="kbd">Shift+Drag</span>) with any
-            specialized explanation mode.
+            Ask any question about the paper below, ask about a <strong>cited paper</strong> (Web
+            Search looks it up automatically when enabled), or highlight text / use{' '}
+            <strong>Area Snip</strong> (<span className="kbd">Shift+Drag</span>).
           </div>
         ) : (
           messages.map((msg) => (
@@ -130,6 +197,12 @@ export default function ChatPanel({
                   {msg.role === 'user' ? 'You' : msg.providerName || providerName || 'AI'}
                   {msg.modeLabel && msg.modeLabel !== 'Default / Auto' && (
                     <span className="msg-mode-tag"> · {msg.modeLabel}</span>
+                  )}
+                  {msg.role === 'assistant' && msg.webSources?.length > 0 && (
+                    <span className="msg-web-badge" title="Answer grounded with live web search">
+                      <Globe size={10} />
+                      <span>Web</span>
+                    </span>
                   )}
                 </span>
                 {msg.page && (
@@ -180,6 +253,7 @@ export default function ChatPanel({
                       </button>
                     </div>
                   )}
+                  <WebSourcesList webSources={msg.webSources} />
                   <SourcesDrawer sources={msg.sources} onJumpToPage={onJumpToPage} />
                 </>
               ) : (
@@ -272,13 +346,35 @@ export default function ChatPanel({
             </option>
           ))}
         </select>
+        {onToggleWebSearch && (
+          <button
+            type="button"
+            className={`web-search-toggle ${webSearchEnabled ? 'active' : ''}`}
+            disabled={webSearchBlockedByPrivacy}
+            onClick={onToggleWebSearch}
+            title={
+              webSearchBlockedByPrivacy
+                ? 'Web Search is disabled in Local-Only privacy mode. Enable Cloud requests in Settings to search online.'
+                : webSearchEnabled
+                ? 'Web Search ON: AI will search online for cited papers or answers not in this PDF (click to turn off)'
+                : 'Web Search OFF: AI answers only from the current paper (click to enable online search)'
+            }
+          >
+            <Globe size={12} />
+            <span>Web</span>
+          </button>
+        )}
       </div>
 
       <div className="chat-composer">
         <textarea
           className="chat-input"
           rows={1}
-          placeholder="Ask anything about this paper..."
+          placeholder={
+            webSearchEnabled
+              ? 'Ask about this paper or any cited paper...'
+              : 'Ask anything about this paper...'
+          }
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {

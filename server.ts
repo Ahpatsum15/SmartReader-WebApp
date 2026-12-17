@@ -8,6 +8,7 @@ import fs from 'fs';
 import { GoogleGenAI } from '@google/genai';
 import { buildSystemPrompt, buildUserText } from './src/utils/promptBuilder';
 import { verifyEquationLocally } from './src/utils/mathEngine';
+import { sanitizeWebUrl, searchAcademicWeb, type WebSourceLink } from './src/utils/webSearch';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,7 +24,7 @@ function getGeminiClient(clientApiKey?: string): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'smart-reader'
+        'User-Agent': 'aistudio-build'
       }
     }
   });
@@ -445,12 +446,16 @@ async function startServer() {
       const modeId = payload.mode || 'general';
       const depthId = payload.depth || 'balanced';
       const hasImage = Boolean(payload.imageBase64);
+      const cloudPermitted = privacy.processingMode !== 'local-only' && privacy.allowCloudRequests !== false;
+      const webSearchAllowed = payload.webSearch !== false && cloudPermitted;
+
       const systemPrompt = buildSystemPrompt(
         payload.systemPrompt || 'You are an expert academic paper reading assistant.',
         modeId,
         depthId,
         {
           hasImage,
+          webSearchEnabled: webSearchAllowed,
           socraticDifficulty: payload.socraticDifficulty,
           socraticHintLevel: payload.socraticHintLevel,
           socraticAction: payload.socraticAction,
@@ -465,6 +470,21 @@ async function startServer() {
       const pCfg = payload.providers?.[provider] || {};
       const clientApiKey = pCfg.apiKey || payload.apiKey;
 
+      // For non-Gemini providers, run scholarly web search when Web Search is enabled and cloud requests are permitted
+      let nonGeminiWebSources: WebSourceLink[] = [];
+      let enrichedPayload = payload;
+      if (provider !== 'gemini' && webSearchAllowed && privacy.allowCloudRequests === true) {
+        const webLookup = await searchAcademicWeb({
+          prompt: payload.prompt,
+          quoteText: payload.quoteText,
+          matchedReferences: payload.matchedReferences
+        });
+        if (webLookup.results.length > 0) {
+          enrichedPayload = { ...payload, webSearchResults: webLookup.results };
+          nonGeminiWebSources = webLookup.webSources;
+        }
+      }
+
       if (provider === 'openai') {
         if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests !== true) {
           return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
@@ -477,7 +497,7 @@ async function startServer() {
           const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
           messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: txt });
         }
-        messages.push({ role: 'user', content: buildUserText(payload) });
+        messages.push({ role: 'user', content: buildUserText(enrichedPayload) });
         const upstream = await fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -491,7 +511,13 @@ async function startServer() {
           return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `OpenAI API error (${upstream.status})` });
         }
         const answer = data?.choices?.[0]?.message?.content?.trim() || 'No response returned.';
-        return res.json({ answer, provider, model, sources: payload.retrievedPassages || [] });
+        return res.json({
+          answer,
+          provider,
+          model,
+          sources: payload.retrievedPassages || [],
+          webSources: nonGeminiWebSources
+        });
       }
 
       if (provider === 'anthropic') {
@@ -507,7 +533,7 @@ async function startServer() {
           const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
           messages.push({ role, content: txt });
         }
-        messages.push({ role: 'user', content: buildUserText(payload) });
+        messages.push({ role: 'user', content: buildUserText(enrichedPayload) });
         const upstream = await fetch('https://api.anthropic.com/v1/messages', {
           method: 'POST',
           headers: {
@@ -527,7 +553,13 @@ async function startServer() {
           return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `Anthropic API error (${upstream.status})` });
         }
         const answer = data?.content?.[0]?.text?.trim() || 'No response returned.';
-        return res.json({ answer, provider, model, sources: payload.retrievedPassages || [] });
+        return res.json({
+          answer,
+          provider,
+          model,
+          sources: payload.retrievedPassages || [],
+          webSources: nonGeminiWebSources
+        });
       }
 
       if (provider === 'ollama' || provider === 'custom') {
@@ -559,7 +591,7 @@ async function startServer() {
         for (const msg of history) {
           messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: toOpenAIContent(msg) });
         }
-        messages.push({ role: 'user', content: toOpenAIContent(payload, true) });
+        messages.push({ role: 'user', content: toOpenAIContent(enrichedPayload, true) });
         const upstream = await fetch(`${baseUrl}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(clientApiKey ? { 'Authorization': `Bearer ${clientApiKey}` } : {}) },
@@ -570,60 +602,161 @@ async function startServer() {
           return res.status(upstream.status).json({ ok: false, error: data?.error?.message || `Endpoint error (${upstream.status})` });
         }
         const answer = data?.choices?.[0]?.message?.content?.trim() || 'No response returned.';
-        return res.json({ answer, provider, model, sources: payload.retrievedPassages || [] });
+        return res.json({
+          answer,
+          provider,
+          model,
+          sources: payload.retrievedPassages || [],
+          webSources: nonGeminiWebSources
+        });
       }
 
-      // Cloud Gemini via @google/genai
+      // Cloud Gemini via @google/genai Interactions API with Google Search Grounding
       if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests === false) {
         return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
       }
 
       const ai = getGeminiClient(clientApiKey);
-      const contents: any[] = [];
-      for (const msg of history) {
-        const parts: any[] = [];
-        if (msg.imageBase64) {
-          parts.push({
+      const cleanedModel = model.trim().replace(/^models\//i, '');
+      const geminiModel = /^[a-zA-Z0-9._-]{2,100}$/.test(cleanedModel)
+        ? cleanedModel
+        : 'gemini-4-hydrogen';
+
+      const buildInteractionSteps = () => {
+        const steps: any[] = [];
+        for (const msg of history) {
+          const blocks: any[] = [];
+          if (msg.imageBase64 && msg.role === 'user') {
+            blocks.push({
+              type: 'image',
+              mime_type: 'image/png',
+              data: String(msg.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+            });
+          }
+          const txt = msg.role === 'user' ? buildUserText(msg) : msg.text || '';
+          if (txt) blocks.push({ type: 'text', text: txt });
+          if (blocks.length > 0) {
+            steps.push({
+              type: msg.role === 'assistant' ? 'model_output' : 'user_input',
+              content: blocks
+            });
+          }
+        }
+        const currentBlocks: any[] = [];
+        if (payload.imageBase64) {
+          currentBlocks.push({
+            type: 'image',
+            mime_type: 'image/png',
+            data: String(payload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+          });
+        }
+        currentBlocks.push({ type: 'text', text: buildUserText(payload) });
+        steps.push({ type: 'user_input', content: currentBlocks });
+        return steps;
+      };
+
+      const webSourcesMap = new Map<string, WebSourceLink>();
+      const addWebSource = (rawUrl?: string, rawTitle?: string) => {
+        const safeUrl = sanitizeWebUrl(rawUrl);
+        if (!safeUrl || webSourcesMap.has(safeUrl)) return;
+        let fallbackTitle = safeUrl;
+        try {
+          fallbackTitle = new URL(safeUrl).hostname.replace(/^www\./, '');
+        } catch {
+          // keep safeUrl
+        }
+        webSourcesMap.set(safeUrl, {
+          url: safeUrl,
+          title: (rawTitle || '').trim() || fallbackTitle
+        });
+      };
+
+      let answer = '';
+      try {
+        const interaction = await ai.interactions.create({
+          model: geminiModel,
+          input: buildInteractionSteps(),
+          system_instruction: systemPrompt,
+          ...(webSearchAllowed ? { tools: [{ type: 'google_search' as const }] } : {}),
+          store: false
+        });
+
+        answer = (interaction.output_text || '').trim();
+        for (const step of interaction.steps ?? []) {
+          if (step.type === 'model_output') {
+            for (const block of step.content ?? []) {
+              if (block.type === 'text') {
+                for (const ann of (block as any).annotations ?? []) {
+                  if (ann.type === 'url_citation' && ann.url) {
+                    addWebSource(ann.url, ann.title);
+                  }
+                }
+              }
+            }
+          } else if (step.type === 'google_search_result') {
+            for (const r of (step as any).result ?? []) {
+              if (r?.url) addWebSource(r.url, r.title);
+            }
+          }
+        }
+      } catch (interactionErr: any) {
+        const msg = String(interactionErr?.message || '');
+        // Do not mask authentication, quota, or permission errors; only fallback if Interactions endpoint is unsupported for a custom model
+        if (
+          /API_KEY|API key|PERMISSION_DENIED|RESOURCE_EXHAUSTED|403|429/i.test(msg)
+        ) {
+          throw interactionErr;
+        }
+        const contents: any[] = [];
+        for (const h of history) {
+          const parts: any[] = [];
+          if (h.imageBase64) {
+            parts.push({
+              inlineData: {
+                mimeType: 'image/png',
+                data: String(h.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+              }
+            });
+          }
+          const txt = h.role === 'user' ? buildUserText(h) : h.text || '';
+          if (txt) parts.push({ text: txt });
+          if (parts.length > 0) {
+            contents.push({ role: h.role === 'assistant' ? 'model' : 'user', parts });
+          }
+        }
+        const currentParts: any[] = [];
+        if (payload.imageBase64) {
+          currentParts.push({
             inlineData: {
               mimeType: 'image/png',
-              data: String(msg.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+              data: String(payload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
             }
           });
         }
-        const txt = msg.role === 'user' ? buildUserText(msg) : msg.text || '';
-        if (txt) parts.push({ text: txt });
-        if (parts.length > 0) {
-          contents.push({ role: msg.role === 'assistant' ? 'model' : 'user', parts });
-        }
-      }
+        currentParts.push({ text: buildUserText(payload) });
+        contents.push({ role: 'user', parts: currentParts });
 
-      const currentParts: any[] = [];
-      if (payload.imageBase64) {
-        currentParts.push({
-          inlineData: {
-            mimeType: 'image/png',
-            data: String(payload.imageBase64).replace(/^data:image\/\w+;base64,/, '')
+        const response = await ai.models.generateContent({
+          model: geminiModel,
+          contents,
+          config: {
+            systemInstruction: systemPrompt,
+            ...(webSearchAllowed ? { tools: [{ googleSearch: {} }] } : {})
           }
         });
-      }
-      currentParts.push({ text: buildUserText(payload) });
-      contents.push({ role: 'user', parts: currentParts });
-
-      const geminiModel = model.startsWith('gemini-') ? model : 'gemini-4-hydrogen';
-      const response = await ai.models.generateContent({
-        model: geminiModel,
-        contents,
-        config: {
-          systemInstruction: systemPrompt
+        answer = (response.text || '').trim();
+        const chunks = (response as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        for (const ch of chunks) {
+          if (ch?.web?.uri) addWebSource(ch.web.uri, ch.web.title);
         }
-      });
+      }
 
-      const answer = (response.text || '').trim() || 'No response returned.';
       return res.json({
-        answer,
+        answer: answer || 'No response returned.',
         provider: 'gemini',
         model: geminiModel,
-        sources: payload.retrievedPassages || []
+        sources: payload.retrievedPassages || [],
+        webSources: Array.from(webSourcesMap.values())
       });
     } catch (err: any) {
       const message = err?.message || 'AI request failed.';
@@ -698,8 +831,12 @@ ${textExcerpt || ''}`;
       }
 
       const ai = getGeminiClient(key);
+      const cleanedVerifyModel = String(activeModel || '').trim().replace(/^models\//i, '');
+      const verifyGeminiModel = /^[a-zA-Z0-9._-]{2,100}$/.test(cleanedVerifyModel)
+        ? cleanedVerifyModel
+        : 'gemini-4-hydrogen';
       const resp = await ai.models.generateContent({
-        model: activeModel.startsWith('gemini-') ? activeModel : 'gemini-4-hydrogen',
+        model: verifyGeminiModel,
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: { responseMimeType: 'application/json' }
       });
@@ -713,11 +850,91 @@ ${textExcerpt || ''}`;
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    if (hmrDisabled) {
+      const viteClientNoHmrShim = `
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+const cspNonce = "document" in globalThis
+  ? document.querySelector("meta[property=csp-nonce]")?.nonce
+  : undefined;
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (cspNonce) style.setAttribute("nonce", cspNonce);
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll(\`link[rel="stylesheet"][data-vite-dev-id="\${CSS.escape(id)}"]\`).forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {}
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
+}
+export class ErrorOverlay extends (globalThis.HTMLElement || class {}) {}
+`;
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(viteClientNoHmrShim);
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer }
+        hmr: !hmrDisabled,
+        ws: hmrDisabled ? false : { server: httpServer },
+        watch: hmrDisabled ? null : undefined
       },
       appType: 'spa'
     });

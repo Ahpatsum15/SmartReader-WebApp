@@ -55,9 +55,24 @@ export default function SettingsModal({
       'You are an expert research assistant helping the user read an academic paper. Be clear, concise, and mathematically accurate. Use LaTeX ($...$ for inline, $$...$$ for display) when explaining equations.'
   );
 
+  const [customModelsByProvider, setCustomModelsByProvider] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem('smart_reader_custom_models');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [useCustomModelInput, setUseCustomModelInput] = useState<Record<string, boolean>>({});
+  const [newCustomModelDraft, setNewCustomModelDraft] = useState('');
+
   const meta = getProviderMeta(provider);
   const current = providersState[provider] || { model: meta.defaultModel, baseUrl: meta.defaultBaseUrl || '', apiKey: '' };
-  const isPresetModel = meta.models.some((m) => m.id === current.model);
+  const savedCustomModels = customModelsByProvider[provider] || [];
+  const allPresetAndSavedIds = new Set([...meta.models.map((m) => m.id), ...savedCustomModels]);
+  const isKnownModel = allPresetAndSavedIds.has(current.model);
+  const showingCustomInput =
+    meta.hasBaseUrl || Boolean(useCustomModelInput[provider]) || (!isKnownModel && Boolean(current.model));
 
   const updateCurrent = (patch: Partial<{ model: string; baseUrl: string; apiKey: string }>) => {
     setProvidersState((prev) => ({
@@ -66,13 +81,57 @@ export default function SettingsModal({
     }));
   };
 
+  const handleSaveCustomModel = (rawId: string) => {
+    const cleaned = rawId.trim().replace(/^models\//i, '');
+    if (!cleaned) return;
+    updateCurrent({ model: cleaned });
+    if (!meta.models.some((m) => m.id === cleaned)) {
+      setCustomModelsByProvider((prev) => {
+        const list = prev[provider] || [];
+        if (list.includes(cleaned)) return prev;
+        const next = { ...prev, [provider]: [...list, cleaned] };
+        try {
+          localStorage.setItem('smart_reader_custom_models', JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    }
+    setNewCustomModelDraft('');
+    setUseCustomModelInput((prev) => ({ ...prev, [provider]: false }));
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveError('');
+    const normalizedProviders: Record<string, { model: string; baseUrl?: string; apiKey?: string }> = {};
+    const updatedCustomModels: Record<string, string[]> = { ...customModelsByProvider };
+    let customModelsChanged = false;
+    for (const [pid, cfg] of Object.entries(providersState)) {
+      const providerMeta = getProviderMeta(pid);
+      const cleanedModel = (cfg.model || '').trim().replace(/^models\//i, '') || providerMeta.defaultModel;
+      normalizedProviders[pid] = { ...cfg, model: cleanedModel };
+      if (!providerMeta.hasBaseUrl && !providerMeta.models.some((m) => m.id === cleanedModel)) {
+        const existingList = updatedCustomModels[pid] || [];
+        if (!existingList.includes(cleanedModel)) {
+          updatedCustomModels[pid] = [...existingList, cleanedModel];
+          customModelsChanged = true;
+        }
+      }
+    }
+    if (customModelsChanged) {
+      setCustomModelsByProvider(updatedCustomModels);
+      try {
+        localStorage.setItem('smart_reader_custom_models', JSON.stringify(updatedCustomModels));
+      } catch {
+        // ignore storage errors
+      }
+    }
     try {
       await onSave({
         provider,
-        providers: providersState,
+        providers: normalizedProviders,
         privacy: {
           ...privacy,
           allowCloudRequests: privacy.processingMode === 'cloud'
@@ -111,7 +170,13 @@ export default function SettingsModal({
           <>
             <div className="field">
               <label>Provider</label>
-              <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+              <select
+                value={provider}
+                onChange={(e) => {
+                  setProvider(e.target.value);
+                  setNewCustomModelDraft('');
+                }}
+              >
                 {Object.values(PROVIDERS).map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -155,9 +220,13 @@ export default function SettingsModal({
               <div className="field">
                 <label>Model</label>
                 <select
-                  value={isPresetModel ? current.model : '__custom__'}
+                  value={useCustomModelInput[provider] ? '__custom__' : isKnownModel ? current.model : '__custom__'}
                   onChange={(e) => {
-                    if (e.target.value !== '__custom__') {
+                    if (e.target.value === '__custom__') {
+                      setUseCustomModelInput((prev) => ({ ...prev, [provider]: true }));
+                      setNewCustomModelDraft(isKnownModel ? '' : current.model);
+                    } else {
+                      setUseCustomModelInput((prev) => ({ ...prev, [provider]: false }));
                       updateCurrent({ model: e.target.value });
                     }
                   }}
@@ -167,20 +236,57 @@ export default function SettingsModal({
                       {m.label} ({m.id})
                     </option>
                   ))}
-                  {!isPresetModel && <option value="__custom__">Custom: {current.model}</option>}
+                  {savedCustomModels.map((cm) => (
+                    <option key={cm} value={cm}>
+                      Custom: {cm}
+                    </option>
+                  ))}
+                  <option value="__custom__">+ Add / Enter Custom Model ID…</option>
                 </select>
               </div>
             )}
 
-            {meta.hasBaseUrl && (
+            {showingCustomInput && (
               <div className="field">
-                <label>Model ID (override or custom)</label>
-                <input
-                  type="text"
-                  placeholder={meta.defaultModel}
-                  value={current.model || ''}
-                  onChange={(e) => updateCurrent({ model: e.target.value })}
-                />
+                <label>Custom Model ID</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type="text"
+                    style={{ flex: 1 }}
+                    placeholder={
+                      provider === 'gemini'
+                        ? 'e.g. gemini-2.5-pro or gemini-3.1-pro-preview'
+                        : meta.defaultModel
+                    }
+                    value={useCustomModelInput[provider] ? newCustomModelDraft : current.model || ''}
+                    onChange={(e) => {
+                      if (useCustomModelInput[provider]) {
+                        setNewCustomModelDraft(e.target.value);
+                        if (e.target.value.trim()) {
+                          updateCurrent({ model: e.target.value.trim() });
+                        }
+                      } else {
+                        updateCurrent({ model: e.target.value });
+                      }
+                    }}
+                  />
+                  {!meta.hasBaseUrl && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!(useCustomModelInput[provider] ? newCustomModelDraft : current.model).trim()}
+                      onClick={() =>
+                        handleSaveCustomModel(useCustomModelInput[provider] ? newCustomModelDraft : current.model)
+                      }
+                      title="Save this custom model ID to the dropdown list"
+                    >
+                      Add
+                    </button>
+                  )}
+                </div>
+                <small style={{ color: '#9aa4b8', fontSize: 11, marginTop: 4, display: 'block' }}>
+                  Enter any valid model ID supported by {meta.name} and click Add or Save Settings.
+                </small>
               </div>
             )}
           </>
