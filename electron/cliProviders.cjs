@@ -238,6 +238,29 @@ function cleanModelFlag(model) {
   return m;
 }
 
+const ANTIGRAVITY_STDIN_PROMPT =
+  'Follow the system instructions and answer the user request provided on stdin using the full paper context.';
+
+function buildClaudeCodeArgs({ safeSystemPrompt = '', safeModel = '', minimal = false } = {}) {
+  const args = ['--output-format', 'text'];
+  if (!minimal) {
+    args.push('--tools', '', '--no-session-persistence');
+  }
+  if (safeSystemPrompt) args.push('--system-prompt', safeSystemPrompt);
+  if (safeModel) args.push('--model', safeModel);
+  args.push('-p');
+  return args;
+}
+
+function buildAntigravityArgs({ safeModel = '', includeOutputFormat = true, includeDisableSlash = true } = {}) {
+  const args = [];
+  if (includeOutputFormat) args.push('--output-format', 'text');
+  if (includeDisableSlash) args.push('--disable-slash-commands');
+  if (safeModel) args.push('--model', safeModel);
+  args.push(`-p=${ANTIGRAVITY_STDIN_PROMPT}`);
+  return args;
+}
+
 async function runClaudeCodeCli({ model = '', cliPath = '', systemPrompt = '', history = [], current, buildUserText }) {
   const binaryPath = resolveCliBinary('claude_code', cliPath);
   if (!binaryPath) {
@@ -251,24 +274,13 @@ async function runClaudeCodeCli({ model = '', cliPath = '', systemPrompt = '', h
   const stdinText = buildConversationTranscript({ history, current, buildUserText });
   const env = sanitizeCliEnv('claude_code');
 
-  const fullArgs = [
-    '-p',
-    '--output-format',
-    'text',
-    '--tools',
-    '',
-    '--no-session-persistence'
-  ];
-  if (safeSystemPrompt) fullArgs.push('--system-prompt', safeSystemPrompt);
-  if (safeModel) fullArgs.push('--model', safeModel);
+  const fullArgs = buildClaudeCodeArgs({ safeSystemPrompt, safeModel, minimal: false });
 
   let result = await spawnCliOnce(binaryPath, fullArgs, { stdinText, env });
 
   // Retry with minimal flags if an older Claude Code CLI version rejects --tools or --no-session-persistence
-  if (result.code !== 0 && /unknown option|unrecognized option|invalid option/i.test(result.stderr)) {
-    const fallbackArgs = ['-p', '--output-format', 'text'];
-    if (safeSystemPrompt) fallbackArgs.push('--system-prompt', safeSystemPrompt);
-    if (safeModel) fallbackArgs.push('--model', safeModel);
+  if (result.code !== 0 && /unknown option|unrecognized option|invalid option|unknown flag/i.test(result.stderr)) {
+    const fallbackArgs = buildClaudeCodeArgs({ safeSystemPrompt, safeModel, minimal: true });
     result = await spawnCliOnce(binaryPath, fallbackArgs, { stdinText, env });
   }
 
@@ -300,15 +312,35 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
   });
   const env = sanitizeCliEnv('antigravity');
 
-  const fullArgs = ['-p', '--output-format', 'text', '--disable-slash-commands'];
-  if (safeModel) fullArgs.push('--model', safeModel);
+  const isFlagError = (stderr) =>
+    /unknown option|unrecognized option|invalid option|unknown flag|flag provided but not defined/i.test(stderr);
+
+  const fullArgs = buildAntigravityArgs({
+    safeModel,
+    includeOutputFormat: true,
+    includeDisableSlash: true
+  });
 
   let result = await spawnCliOnce(binaryPath, fullArgs, { stdinText, env });
 
-  // Retry cleanly with minimal -p flag if installed Antigravity CLI version differs on optional flags
-  if (result.code !== 0 && /unknown option|unrecognized option|invalid option|flag provided but not defined/i.test(result.stderr)) {
-    const fallbackArgs = ['-p'];
+  // Fallback 1: drop --disable-slash-commands / --model if installed agy version doesn't accept them
+  if (result.code !== 0 && isFlagError(result.stderr)) {
+    const fallbackArgs = buildAntigravityArgs({
+      safeModel: '',
+      includeOutputFormat: true,
+      includeDisableSlash: false
+    });
     result = await spawnCliOnce(binaryPath, fallbackArgs, { stdinText, env });
+  }
+
+  // Fallback 2: minimal -p=... only
+  if (result.code !== 0 && isFlagError(result.stderr)) {
+    const minimalArgs = buildAntigravityArgs({
+      safeModel: '',
+      includeOutputFormat: false,
+      includeDisableSlash: false
+    });
+    result = await spawnCliOnce(binaryPath, minimalArgs, { stdinText, env });
   }
 
   if (result.code !== 0) {
@@ -325,6 +357,8 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
 module.exports = {
   resolveCliBinary,
   checkCliProvider,
+  buildClaudeCodeArgs,
+  buildAntigravityArgs,
   runClaudeCodeCli,
   runAntigravityCli
 };

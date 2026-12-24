@@ -197,7 +197,12 @@ test('default system prompt encourages direct, original explanations and upgrade
 });
 
 test('cliProviders safely validates CLI binary paths and rejects shell injection payloads', async () => {
-  const { resolveCliBinary, checkCliProvider } = require('../electron/cliProviders.cjs');
+  const {
+    resolveCliBinary,
+    checkCliProvider,
+    buildAntigravityArgs,
+    buildClaudeCodeArgs
+  } = require('../electron/cliProviders.cjs');
   assert.throws(() => resolveCliBinary('claude_code', 'claude; rm -rf /'), /invalid characters/i);
   assert.throws(() => resolveCliBinary('antigravity', 'agy | cat /etc/passwd'), /invalid characters/i);
   assert.throws(() => resolveCliBinary('claude_code', 'relative/path/claude'), /absolute path/i);
@@ -205,6 +210,15 @@ test('cliProviders safely validates CLI binary paths and rejects shell injection
   const unsupported = await checkCliProvider('unknown_provider', '');
   assert.equal(unsupported.installed, false);
   assert.match(unsupported.error, /Unsupported CLI provider/i);
+
+  const agyArgs = buildAntigravityArgs({ safeModel: 'gemini-4-hydrogen' });
+  assert.equal(agyArgs[0], '--output-format');
+  assert.equal(agyArgs[1], 'text');
+  assert.ok(agyArgs[agyArgs.length - 1].startsWith('-p='), 'Antigravity -p must come last with attached prompt');
+
+  const claudeArgs = buildClaudeCodeArgs({ safeSystemPrompt: 'Be direct', safeModel: 'sonnet' });
+  assert.equal(claudeArgs[0], '--output-format');
+  assert.equal(claudeArgs[claudeArgs.length - 1], '-p');
 });
 
 
