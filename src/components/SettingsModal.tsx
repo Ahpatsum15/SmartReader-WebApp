@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Github, ExternalLink, Eye, EyeOff, Trash2 } from 'lucide-react';
+import { Github, ExternalLink, Eye, EyeOff, Trash2, Terminal, RotateCcw } from 'lucide-react';
 import { PROVIDERS, getProviderMeta } from '../utils/providers';
 import { isElectronEnv } from '../utils/platform';
-import type { AppConfig } from '../utils/bridge';
+import { DEFAULT_SYSTEM_PROMPT } from '../utils/promptBuilder';
+import { bridge, type AppConfig } from '../utils/bridge';
 
 interface SettingsModalProps {
   config: AppConfig | null;
@@ -28,6 +29,10 @@ export default function SettingsModal({
   const [privacyDocs, setPrivacyDocs] = useState(openDocs);
   const [showApiKey, setShowApiKey] = useState(false);
   const [clearedKeys, setClearedKeys] = useState<Record<string, boolean>>({});
+  const [cliCheckBusy, setCliCheckBusy] = useState(false);
+  const [cliCheckStatus, setCliCheckStatus] = useState<
+    Record<string, { installed: boolean; binaryPath: string | null; version: string; error: string }>
+  >({});
 
   const [privacy, setPrivacy] = useState(() => ({
     processingMode: 'cloud' as 'cloud' | 'local-only',
@@ -40,24 +45,26 @@ export default function SettingsModal({
     ...(config?.privacy || {})
   }));
 
-  const [providersState, setProvidersState] = useState<Record<string, { model: string; baseUrl?: string; apiKey?: string }>>(() => {
-    const initial: Record<string, { model: string; baseUrl?: string; apiKey?: string }> = {};
+  const [providersState, setProvidersState] = useState<
+    Record<string, { model: string; baseUrl?: string; cliPath?: string; apiKey?: string }>
+  >(() => {
+    const initial: Record<string, { model: string; baseUrl?: string; cliPath?: string; apiKey?: string }> = {};
     for (const pid of Object.keys(PROVIDERS)) {
       const meta = PROVIDERS[pid];
-      const existing = config?.providers?.[pid] as { model?: string; baseUrl?: string; apiKey?: string } | undefined;
+      const existing = config?.providers?.[pid] as
+        | { model?: string; baseUrl?: string; cliPath?: string; apiKey?: string }
+        | undefined;
       initial[pid] = {
         model: existing?.model || meta.defaultModel,
-        baseUrl: existing?.baseUrl || meta.defaultBaseUrl || '',
+        baseUrl: existing?.baseUrl !== undefined ? existing.baseUrl : meta.defaultBaseUrl || '',
+        cliPath: existing?.cliPath || '',
         apiKey: existing?.apiKey || ''
       };
     }
     return initial;
   });
 
-  const [systemPrompt, setSystemPrompt] = useState(
-    config?.systemPrompt ||
-      'You are an expert research assistant helping the user read an academic paper. Be clear, concise, and mathematically accurate. Use LaTeX ($...$ for inline, $$...$$ for display) when explaining equations.'
-  );
+  const [systemPrompt, setSystemPrompt] = useState(config?.systemPrompt || DEFAULT_SYSTEM_PROMPT);
 
   const [customModelsByProvider, setCustomModelsByProvider] = useState<Record<string, string[]>>(() => {
     try {
@@ -71,7 +78,12 @@ export default function SettingsModal({
   const [newCustomModelDraft, setNewCustomModelDraft] = useState('');
 
   const meta = getProviderMeta(provider);
-  const current = providersState[provider] || { model: meta.defaultModel, baseUrl: meta.defaultBaseUrl || '', apiKey: '' };
+  const current = providersState[provider] || {
+    model: meta.defaultModel,
+    baseUrl: meta.defaultBaseUrl || '',
+    cliPath: '',
+    apiKey: ''
+  };
   const savedProviderMeta = config?.providers?.[provider];
   const hasSavedKey = Boolean(savedProviderMeta?.hasApiKey) && !clearedKeys[provider];
   const savedKeySuffix = !clearedKeys[provider] ? savedProviderMeta?.apiKeySuffix || '' : '';
@@ -80,9 +92,9 @@ export default function SettingsModal({
   const allPresetAndSavedIds = new Set([...meta.models.map((m) => m.id), ...savedCustomModels]);
   const isKnownModel = allPresetAndSavedIds.has(current.model);
   const showingCustomInput =
-    meta.hasBaseUrl || Boolean(useCustomModelInput[provider]) || (!isKnownModel && Boolean(current.model));
+    meta.models.length === 0 || Boolean(useCustomModelInput[provider]) || (!isKnownModel && Boolean(current.model));
 
-  const updateCurrent = (patch: Partial<{ model: string; baseUrl: string; apiKey: string }>) => {
+  const updateCurrent = (patch: Partial<{ model: string; baseUrl: string; cliPath: string; apiKey: string }>) => {
     if (patch.apiKey !== undefined && patch.apiKey.trim()) {
       setClearedKeys((prev) => (prev[provider] ? { ...prev, [provider]: false } : prev));
     }
@@ -90,6 +102,16 @@ export default function SettingsModal({
       ...prev,
       [provider]: { ...prev[provider], ...patch }
     }));
+  };
+
+  const handleCheckCli = async () => {
+    setCliCheckBusy(true);
+    try {
+      const res = await bridge.checkCliProvider(provider, current.cliPath || '');
+      setCliCheckStatus((prev) => ({ ...prev, [provider]: res }));
+    } finally {
+      setCliCheckBusy(false);
+    }
   };
 
   const handleSaveCustomModel = (rawId: string) => {
@@ -118,7 +140,7 @@ export default function SettingsModal({
     setSaveError('');
     const normalizedProviders: Record<
       string,
-      { model: string; baseUrl?: string; apiKey?: string; clearApiKey?: boolean }
+      { model: string; baseUrl?: string; cliPath?: string; apiKey?: string; clearApiKey?: boolean }
     > = {};
     const updatedCustomModels: Record<string, string[]> = { ...customModelsByProvider };
     let customModelsChanged = false;
@@ -133,10 +155,12 @@ export default function SettingsModal({
       normalizedProviders[pid] = {
         ...cfg,
         model: cleanedModel,
+        baseUrl: typeof cfg.baseUrl === 'string' ? cfg.baseUrl.trim() : cfg.baseUrl,
+        cliPath: typeof cfg.cliPath === 'string' ? cfg.cliPath.trim() : '',
         apiKey: trimmedKey,
         ...(shouldClearKey ? { clearApiKey: true } : {})
       };
-      if (!providerMeta.hasBaseUrl && !providerMeta.models.some((m) => m.id === cleanedModel)) {
+      if (providerMeta.models.length > 0 && !providerMeta.models.some((m) => m.id === cleanedModel)) {
         const existingList = updatedCustomModels[pid] || [];
         if (!existingList.includes(cleanedModel)) {
           updatedCustomModels[pid] = [...existingList, cleanedModel];
@@ -210,80 +234,136 @@ export default function SettingsModal({
               </select>
             </div>
 
-            <div className="field">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <label style={{ marginBottom: 0 }}>API Key ({meta.name})</label>
-                {hasSavedKey ? (
-                  <span style={{ fontSize: 11, color: '#86efac' }}>
-                    Active: {savedKeySuffix ? `…${savedKeySuffix}` : 'Saved'}
-                    {savedKeySource === 'environment'
-                      ? ' (env)'
-                      : savedKeySource === 'os-keyring'
-                      ? ' (keyring)'
-                      : ''}
-                  </span>
-                ) : (
-                  <span style={{ fontSize: 11, color: '#9aa4b8' }}>
-                    {clearedKeys[provider] ? 'Will be cleared on Save' : 'Not set'}
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            {meta.isCliProvider ? (
+              <div className="field">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <label style={{ marginBottom: 0 }}>
+                    {provider === 'claude_code'
+                      ? 'Claude Code Subscription CLI (No API Key Needed)'
+                      : 'Google Antigravity CLI (No API Key Needed)'}
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '3px 8px', fontSize: 11 }}
+                    disabled={cliCheckBusy}
+                    onClick={handleCheckCli}
+                  >
+                    <Terminal size={12} />
+                    <span>{cliCheckBusy ? 'Checking…' : 'Check CLI'}</span>
+                  </button>
+                </div>
                 <input
-                  type={showApiKey ? 'text' : 'password'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  style={{ flex: 1 }}
+                  type="text"
+                  style={{ marginTop: 6 }}
                   placeholder={
-                    hasSavedKey
-                      ? savedKeySuffix
-                        ? `Saved (…${savedKeySuffix}) — paste a new key to replace`
-                        : 'Saved — paste a new key to replace'
-                      : provider === 'gemini'
-                      ? 'Enter your Gemini API Key (AIza...)'
-                      : 'Enter API Key'
+                    provider === 'claude_code'
+                      ? 'Auto-detect "claude" (or enter full binary path, e.g. ~/.local/bin/claude)'
+                      : 'Auto-detect "agy" (or enter full binary path, e.g. ~/.local/bin/agy)'
                   }
-                  value={current.apiKey || ''}
-                  onChange={(e) => updateCurrent({ apiKey: e.target.value })}
+                  value={current.cliPath || ''}
+                  onChange={(e) => updateCurrent({ cliPath: e.target.value })}
                 />
-                <button
-                  type="button"
-                  className="btn btn-icon"
-                  onClick={() => setShowApiKey((v) => !v)}
-                  title={showApiKey ? 'Hide API key' : 'Show API key'}
-                >
-                  {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-                {(hasSavedKey || Boolean((current.apiKey || '').trim())) && (
+                {cliCheckStatus[provider] && (
+                  <small
+                    style={{
+                      color: cliCheckStatus[provider].installed ? '#86efac' : '#fca5a5',
+                      fontSize: 11,
+                      marginTop: 5,
+                      display: 'block'
+                    }}
+                  >
+                    {cliCheckStatus[provider].installed
+                      ? `Found: ${cliCheckStatus[provider].binaryPath} (${cliCheckStatus[provider].version})`
+                      : cliCheckStatus[provider].error}
+                  </small>
+                )}
+                <small style={{ color: '#9aa4b8', fontSize: 11, marginTop: 4, display: 'block' }}>
+                  {provider === 'claude_code'
+                    ? "Uses your local Claude Code subscription login ('claude auth login') with tools disabled—no Anthropic API key required."
+                    : "Uses your local Google Antigravity CLI ('agy') subscription quota—no Gemini API key required. Or leave CLI unused and set a local Antigravity Proxy URL below."}
+                </small>
+              </div>
+            ) : (
+              <div className="field">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <label style={{ marginBottom: 0 }}>API Key ({meta.name})</label>
+                  {hasSavedKey ? (
+                    <span style={{ fontSize: 11, color: '#86efac' }}>
+                      Active: {savedKeySuffix ? `…${savedKeySuffix}` : 'Saved'}
+                      {savedKeySource === 'environment'
+                        ? ' (env)'
+                        : savedKeySource === 'os-keyring'
+                        ? ' (keyring)'
+                        : ''}
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: 11, color: '#9aa4b8' }}>
+                      {clearedKeys[provider] ? 'Will be cleared on Save' : 'Not set'}
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <input
+                    type={showApiKey ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    style={{ flex: 1 }}
+                    placeholder={
+                      hasSavedKey
+                        ? savedKeySuffix
+                          ? `Saved (…${savedKeySuffix}) — paste a new key to replace`
+                          : 'Saved — paste a new key to replace'
+                        : meta.keyPlaceholder || 'Enter API Key'
+                    }
+                    value={current.apiKey || ''}
+                    onChange={(e) => updateCurrent({ apiKey: e.target.value })}
+                  />
                   <button
                     type="button"
                     className="btn btn-icon"
-                    onClick={() => {
-                      updateCurrent({ apiKey: '' });
-                      setClearedKeys((prev) => ({ ...prev, [provider]: true }));
-                    }}
-                    title="Clear saved API key"
+                    onClick={() => setShowApiKey((v) => !v)}
+                    title={showApiKey ? 'Hide API key' : 'Show API key'}
                   >
-                    <Trash2 size={14} />
+                    {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
-                )}
+                  {(hasSavedKey || Boolean((current.apiKey || '').trim())) && (
+                    <button
+                      type="button"
+                      className="btn btn-icon"
+                      onClick={() => {
+                        updateCurrent({ apiKey: '' });
+                        setClearedKeys((prev) => ({ ...prev, [provider]: true }));
+                      }}
+                      title="Clear saved API key"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+                <small style={{ color: '#9aa4b8', fontSize: 11, marginTop: 4, display: 'block' }}>
+                  {isElectron
+                    ? 'Encrypted in your OS keyring. Paste a new key and click Save Settings to switch immediately.'
+                    : 'Stored locally in your browser. Paste a new key and click Save Settings to switch immediately.'}
+                  {provider === 'gemini'
+                    ? ' Note: Gemini enforces free-tier rate limits per Google Cloud project—keys in the same project share one quota.'
+                    : ''}
+                </small>
               </div>
-              <small style={{ color: '#9aa4b8', fontSize: 11, marginTop: 4, display: 'block' }}>
-                {isElectron
-                  ? 'Encrypted in your OS keyring. Paste a new key and click Save Settings to switch immediately.'
-                  : 'Stored locally in your browser. Paste a new key and click Save Settings to switch immediately.'}
-                {provider === 'gemini'
-                  ? ' Note: Gemini enforces free-tier rate limits per Google Cloud project—keys in the same project share one quota.'
-                  : ''}
-              </small>
-            </div>
+            )}
 
             {meta.hasBaseUrl && (
               <div className="field">
-                <label>Local Endpoint URL</label>
+                <label>
+                  {meta.optionalBaseUrl ? 'Local Antigravity Proxy URL (Optional)' : 'Local Endpoint URL'}
+                </label>
                 <input
                   type="text"
-                  placeholder={meta.defaultBaseUrl}
+                  placeholder={
+                    meta.optionalBaseUrl
+                      ? 'Optional: e.g. http://localhost:8080/v1 (leave blank to use agy CLI directly)'
+                      : meta.defaultBaseUrl
+                  }
                   value={current.baseUrl || ''}
                   onChange={(e) => updateCurrent({ baseUrl: e.target.value })}
                 />
@@ -344,7 +424,7 @@ export default function SettingsModal({
                       }
                     }}
                   />
-                  {!meta.hasBaseUrl && (
+                  {meta.models.length > 0 && (
                     <button
                       type="button"
                       className="btn"
@@ -438,8 +518,25 @@ export default function SettingsModal({
         )}
 
         <div className="field">
-          <label>Assistant Instructions</label>
-          <textarea rows={3} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <label style={{ marginBottom: 0 }}>Assistant Instructions</label>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: '2px 7px', fontSize: 11 }}
+              onClick={() => setSystemPrompt(DEFAULT_SYSTEM_PROMPT)}
+              title="Reset to direct, non-reciting default prompt"
+            >
+              <RotateCcw size={11} />
+              <span>Reset default</span>
+            </button>
+          </div>
+          <textarea
+            rows={4}
+            style={{ marginTop: 6 }}
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+          />
         </div>
 
         <div className="modal-attribution">

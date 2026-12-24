@@ -5,13 +5,23 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import fs from 'fs';
+import { createRequire } from 'module';
 import { GoogleGenAI } from '@google/genai';
-import { buildSystemPrompt, buildUserText } from './src/utils/promptBuilder';
+import { buildSystemPrompt, buildUserText, DEFAULT_SYSTEM_PROMPT } from './src/utils/promptBuilder';
 import { verifyEquationLocally } from './src/utils/mathEngine';
 import { sanitizeWebUrl, searchAcademicWeb, type WebSourceLink } from './src/utils/webSearch';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const requireCjs = createRequire(import.meta.url);
+const { checkCliProvider, runClaudeCodeCli, runAntigravityCli } = requireCjs('./electron/cliProviders.cjs') as {
+  checkCliProvider: (
+    provider: string,
+    customCliPath?: string
+  ) => Promise<{ installed: boolean; binaryPath: string | null; version: string; error: string }>;
+  runClaudeCodeCli: (args: any) => Promise<string>;
+  runAntigravityCli: (args: any) => Promise<string>;
+};
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -440,11 +450,27 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ai/check-cli', async (req, res) => {
+    try {
+      const provider = String(req.body?.provider || '').trim();
+      const cliPath = String(req.body?.cliPath || '').trim();
+      const status = await checkCliProvider(provider, cliPath);
+      return res.json(status);
+    } catch (err: any) {
+      return res.status(500).json({
+        installed: false,
+        binaryPath: null,
+        version: '',
+        error: err?.message || 'CLI check failed'
+      });
+    }
+  });
+
   app.post('/api/ai/ask', async (req, res) => {
     try {
       const payload = req.body || {};
       const provider = String(payload.provider || 'gemini');
-      const model = String(payload.model || (provider === 'gemini' ? 'gemini-4-hydrogen' : 'llama3.2-vision'));
+      const model = String(payload.model || (provider === 'gemini' ? 'gemini-4-hydrogen' : provider === 'claude_code' || provider === 'antigravity' ? 'default' : 'llama3.2-vision'));
       const privacy = payload.privacy || {};
 
       if (privacy.providerPermissions?.[provider] === false) {
@@ -458,7 +484,7 @@ async function startServer() {
       const webSearchAllowed = payload.webSearch !== false && cloudPermitted;
 
       const systemPrompt = buildSystemPrompt(
-        payload.systemPrompt || 'You are an expert academic paper reading assistant.',
+        payload.systemPrompt || DEFAULT_SYSTEM_PROMPT,
         modeId,
         depthId,
         {
@@ -496,6 +522,85 @@ async function startServer() {
           enrichedPayload = { ...payload, webSearchResults: webLookup.results };
           nonGeminiWebSources = webLookup.webSources;
         }
+      }
+
+      if (provider === 'claude_code') {
+        if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests === false) {
+          return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
+        }
+        const cliPath = String(payload.cliPath || pCfg.cliPath || '').trim();
+        const answer = await runClaudeCodeCli({
+          model,
+          cliPath,
+          systemPrompt,
+          history,
+          current: enrichedPayload,
+          buildUserText
+        });
+        return res.json({
+          answer,
+          provider,
+          model: model || 'default',
+          sources: payload.retrievedPassages || [],
+          webSources: nonGeminiWebSources
+        });
+      }
+
+      if (provider === 'antigravity') {
+        if (privacy.processingMode === 'local-only' || privacy.allowCloudRequests === false) {
+          return res.status(403).json({ ok: false, error: 'Cloud AI requests are disabled in Privacy settings.' });
+        }
+        const proxyBaseUrl = String(payload.baseUrl || pCfg.baseUrl || '').trim().replace(/\/$/, '');
+        if (proxyBaseUrl) {
+          if (!isLocalLoopbackUrl(proxyBaseUrl) && isBlockedInternalTarget(proxyBaseUrl)) {
+            return res.status(403).json({ ok: false, error: 'Antigravity Proxy URL targets a restricted internal address.' });
+          }
+          const messages: any[] = [{ role: 'system', content: systemPrompt }];
+          for (const msg of history) {
+            const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
+            messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: txt });
+          }
+          messages.push({ role: 'user', content: buildUserText(enrichedPayload) });
+          const proxyModel = model && model !== 'default' ? model : 'gemini-4-hydrogen';
+          const upstream = await fetch(`${proxyBaseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(clientApiKey ? { Authorization: `Bearer ${clientApiKey}` } : {})
+            },
+            body: JSON.stringify({ model: proxyModel, messages })
+          });
+          const data = (await upstream.json()) as any;
+          if (!upstream.ok) {
+            return res
+              .status(upstream.status)
+              .json({ ok: false, error: data?.error?.message || `Antigravity Proxy error (${upstream.status})` });
+          }
+          const answer = data?.choices?.[0]?.message?.content?.trim() || 'No response returned.';
+          return res.json({
+            answer,
+            provider,
+            model: proxyModel,
+            sources: payload.retrievedPassages || [],
+            webSources: nonGeminiWebSources
+          });
+        }
+        const cliPath = String(payload.cliPath || pCfg.cliPath || '').trim();
+        const answer = await runAntigravityCli({
+          model,
+          cliPath,
+          systemPrompt,
+          history,
+          current: enrichedPayload,
+          buildUserText
+        });
+        return res.json({
+          answer,
+          provider,
+          model: model || 'default',
+          sources: payload.retrievedPassages || [],
+          webSources: nonGeminiWebSources
+        });
       }
 
       if (provider === 'openai') {
@@ -858,6 +963,55 @@ async function startServer() {
 
 Text excerpt:
 ${textExcerpt || ''}`;
+
+      if (provider === 'claude_code') {
+        const cliPath = String(req.body?.cliPath || pCfg.cliPath || '').trim();
+        const raw = await runClaudeCodeCli({
+          model: activeModel,
+          cliPath,
+          systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+          history: [],
+          current: { prompt },
+          buildUserText
+        });
+        const match = String(raw || '').match(/\{[\s\S]*\}/);
+        return res.json({ ok: true, result: match ? JSON.parse(match[0]) : {} });
+      }
+
+      if (provider === 'antigravity') {
+        const proxyBaseUrl = String(baseUrl || pCfg.baseUrl || '').trim().replace(/\/$/, '');
+        let raw = '';
+        if (proxyBaseUrl) {
+          if (!isLocalLoopbackUrl(proxyBaseUrl) && isBlockedInternalTarget(proxyBaseUrl)) {
+            return res.status(403).json({ ok: false, error: 'Antigravity Proxy URL targets a restricted internal address.' });
+          }
+          const up = await fetch(`${proxyBaseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(key ? { Authorization: `Bearer ${key}` } : {})
+            },
+            body: JSON.stringify({
+              model: activeModel && activeModel !== 'default' ? activeModel : 'gemini-4-hydrogen',
+              messages: [{ role: 'user', content: prompt }]
+            })
+          });
+          const d = (await up.json()) as any;
+          raw = d?.choices?.[0]?.message?.content || '{}';
+        } else {
+          const cliPath = String(req.body?.cliPath || pCfg.cliPath || '').trim();
+          raw = await runAntigravityCli({
+            model: activeModel,
+            cliPath,
+            systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+            history: [],
+            current: { prompt },
+            buildUserText
+          });
+        }
+        const match = String(raw || '').match(/\{[\s\S]*\}/);
+        return res.json({ ok: true, result: match ? JSON.parse(match[0]) : {} });
+      }
 
       if (provider === 'openai') {
         if (!key) return res.status(400).json({ ok: false, error: 'OpenAI API key required.' });

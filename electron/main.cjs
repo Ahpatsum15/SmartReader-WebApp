@@ -3,8 +3,9 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
-const { buildSystemPrompt, buildUserText } = require('./promptBuilder.cjs');
+const { buildSystemPrompt, buildUserText, DEFAULT_SYSTEM_PROMPT, LEGACY_DEFAULT_SYSTEM_PROMPT } = require('./promptBuilder.cjs');
 const { sanitizeWebUrl, searchAcademicWeb } = require('./webSearch.cjs');
+const { checkCliProvider, runClaudeCodeCli, runAntigravityCli } = require('./cliProviders.cjs');
 const { NotebookStore } = require('./notebook.cjs');
 const obsidian = require('./obsidian.cjs');
 const zotero = require('./zotero.cjs');
@@ -110,10 +111,11 @@ function ragIndexFileFor(filePath) {
 function defaultConfig() {
   return {
     provider: 'gemini',
-    systemPrompt:
-      'You are an expert research assistant helping the user read an academic paper. Be clear, concise, and mathematically accurate. Use LaTeX ($...$ for inline, $$...$$ for display) when explaining equations.',
+    systemPrompt: DEFAULT_SYSTEM_PROMPT,
     providers: {
       gemini: { apiKey: process.env.GEMINI_API_KEY || '', model: 'gemini-4-hydrogen' },
+      antigravity: { apiKey: '', model: 'default', baseUrl: '', cliPath: '' },
+      claude_code: { apiKey: '', model: 'default', cliPath: '' },
       openai: { apiKey: process.env.OPENAI_API_KEY || '', model: 'gpt-4o' },
       anthropic: { apiKey: process.env.ANTHROPIC_API_KEY || '', model: 'claude-3-5-sonnet-20241022' },
       openrouter: { apiKey: process.env.OPENROUTER_API_KEY || '', model: 'google/gemini-3-flash-preview' },
@@ -127,7 +129,17 @@ function defaultConfig() {
       documentRetentionDays: 0,
       conversationRetentionDays: 0,
       localIndexing: true,
-      providerPermissions: { gemini: true, openai: true, anthropic: true, openrouter: true, ollama: true, custom: true, zoteroWeb: true }
+      providerPermissions: {
+        gemini: true,
+        antigravity: true,
+        claude_code: true,
+        openai: true,
+        anthropic: true,
+        openrouter: true,
+        ollama: true,
+        custom: true,
+        zoteroWeb: true
+      }
     }
   };
 }
@@ -235,13 +247,21 @@ function loadConfig() {
       if (saved.model && !saved.providers) {
         base.providers.gemini.model = saved.model;
       }
+      const rawSavedPrompt = typeof saved.systemPrompt === 'string' ? saved.systemPrompt.trim() : '';
+      const effectiveSystemPrompt =
+        !rawSavedPrompt || rawSavedPrompt === LEGACY_DEFAULT_SYSTEM_PROMPT
+          ? DEFAULT_SYSTEM_PROMPT
+          : rawSavedPrompt;
       const result = {
         ...base,
         ...saved,
+        systemPrompt: effectiveSystemPrompt,
         providers: {
           ...base.providers,
           ...(saved.providers || {}),
           gemini: { ...base.providers.gemini, ...(saved.providers?.gemini || {}) },
+          antigravity: { ...base.providers.antigravity, ...(saved.providers?.antigravity || {}) },
+          claude_code: { ...base.providers.claude_code, ...(saved.providers?.claude_code || {}) },
           openai: { ...base.providers.openai, ...(saved.providers?.openai || {}) },
           anthropic: { ...base.providers.anthropic, ...(saved.providers?.anthropic || {}) },
           openrouter: { ...base.providers.openrouter, ...(saved.providers?.openrouter || {}) },
@@ -766,7 +786,24 @@ ipcMain.handle('kb:ask', async (_event, { query, filters }) => {
 
   let answer = '';
   if (provider === 'gemini') {
-    answer = await callGemini({ apiKey, model: model || 'gemini-3-flash-preview', systemPrompt, history: [], current });
+    const gem = await callGemini({ apiKey, model: model || 'gemini-4-hydrogen', systemPrompt, history: [], current });
+    answer = typeof gem === 'string' ? gem : gem.answer;
+  } else if (provider === 'claude_code') {
+    answer = await runClaudeCodeCli({ model, cliPath: pCfg.cliPath, systemPrompt, history: [], current, buildUserText });
+  } else if (provider === 'antigravity') {
+    if (String(pCfg.baseUrl || '').trim()) {
+      answer = await callOpenAICompatible({
+        baseUrl: pCfg.baseUrl.trim(),
+        apiKey,
+        model: model && model !== 'default' ? model : 'gemini-4-hydrogen',
+        systemPrompt,
+        history: [],
+        current,
+        requireKey: false
+      });
+    } else {
+      answer = await runAntigravityCli({ model, cliPath: pCfg.cliPath, systemPrompt, history: [], current, buildUserText });
+    }
   } else if (provider === 'anthropic') {
     answer = await callAnthropic({ apiKey, model: model || 'claude-sonnet-4-5', systemPrompt, history: [], current });
   } else {
@@ -843,6 +880,22 @@ ipcMain.handle('kb:research', async (_event, payload = {}) => {
   if (provider === 'gemini') {
     const gem = await callGemini({ apiKey, model: model || 'gemini-4-hydrogen', systemPrompt, history: [], current });
     answer = typeof gem === 'string' ? gem : gem.answer;
+  } else if (provider === 'claude_code') {
+    answer = await runClaudeCodeCli({ model, cliPath: pCfg.cliPath, systemPrompt, history: [], current, buildUserText });
+  } else if (provider === 'antigravity') {
+    if (String(pCfg.baseUrl || '').trim()) {
+      answer = await callOpenAICompatible({
+        baseUrl: pCfg.baseUrl.trim(),
+        apiKey,
+        model: model && model !== 'default' ? model : 'gemini-4-hydrogen',
+        systemPrompt,
+        history: [],
+        current,
+        requireKey: false
+      });
+    } else {
+      answer = await runAntigravityCli({ model, cliPath: pCfg.cliPath, systemPrompt, history: [], current, buildUserText });
+    }
   }
   else if (provider === 'anthropic') answer = await callAnthropic({ apiKey, model: model || 'claude-sonnet-4-5', systemPrompt, history: [], current });
   else {
@@ -1332,6 +1385,10 @@ async function callAnthropic({ apiKey, model, systemPrompt, history, current }) 
   );
 }
 
+ipcMain.handle('ai:checkCli', async (_event, payload = {}) => {
+  return checkCliProvider(String(payload.provider || ''), String(payload.cliPath || ''));
+});
+
 ipcMain.handle('ai:ask', async (_event, payload) => {
   const config = loadConfig();
   const provider = config.provider || 'gemini';
@@ -1339,7 +1396,7 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
   const pCfg = config.providers?.[provider] || {};
   const apiKey = (pCfg.apiKey || '').trim();
   const model = (pCfg.model || '').trim();
-  const baseSystemPrompt = config.systemPrompt || 'You are a helpful academic paper reading assistant.';
+  const baseSystemPrompt = config.systemPrompt || DEFAULT_SYSTEM_PROMPT;
   const modeId = payload.mode || 'general';
   const depthId = payload.depth || 'balanced';
   const hasImage = Boolean(payload.imageBase64 || (payload.extraImages && payload.extraImages.length > 0));
@@ -1486,6 +1543,36 @@ ipcMain.handle('ai:ask', async (_event, payload) => {
         );
       }
     }
+  } else if (provider === 'claude_code') {
+    answer = await runClaudeCodeCli({
+      model,
+      cliPath: pCfg.cliPath,
+      systemPrompt,
+      history,
+      current: enrichedCurrent,
+      buildUserText
+    });
+  } else if (provider === 'antigravity') {
+    if (String(pCfg.baseUrl || '').trim()) {
+      answer = await callOpenAICompatible({
+        baseUrl: pCfg.baseUrl.trim(),
+        apiKey,
+        model: model && model !== 'default' ? model : 'gemini-4-hydrogen',
+        systemPrompt,
+        history,
+        current: enrichedCurrent,
+        requireKey: false
+      });
+    } else {
+      answer = await runAntigravityCli({
+        model,
+        cliPath: pCfg.cliPath,
+        systemPrompt,
+        history,
+        current: enrichedCurrent,
+        buildUserText
+      });
+    }
   } else if (provider === 'openai') {
     answer = await callOpenAICompatible({
       baseUrl: 'https://api.openai.com/v1',
@@ -1597,6 +1684,36 @@ ${payload.textExcerpt || ''}`;
       current: { prompt }
     });
     raw = typeof gem === 'string' ? gem : gem.answer;
+  } else if (provider === 'claude_code') {
+    raw = await runClaudeCodeCli({
+      model,
+      cliPath: pCfg.cliPath,
+      systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+      history: [],
+      current: { prompt },
+      buildUserText
+    });
+  } else if (provider === 'antigravity') {
+    if (String(pCfg.baseUrl || '').trim()) {
+      raw = await callOpenAICompatible({
+        baseUrl: pCfg.baseUrl.trim(),
+        apiKey,
+        model: model && model !== 'default' ? model : 'gemini-4-hydrogen',
+        systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+        history: [],
+        current: { prompt },
+        requireKey: false
+      });
+    } else {
+      raw = await runAntigravityCli({
+        model,
+        cliPath: pCfg.cliPath,
+        systemPrompt: 'Return strictly valid JSON with no markdown fences.',
+        history: [],
+        current: { prompt },
+        buildUserText
+      });
+    }
   } else if (provider === 'anthropic') {
     raw = await callAnthropic({
       apiKey,

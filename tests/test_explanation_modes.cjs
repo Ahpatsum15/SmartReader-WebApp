@@ -183,4 +183,29 @@ test('full-paper context embeds full document safely and instructs whole-paper s
   assert.ok(!userText.includes('<page_context>'), 'Should not duplicate single-page context when fullPaperContext is present');
 });
 
+test('default system prompt encourages direct, original explanations and upgrades legacy default', () => {
+  const { DEFAULT_SYSTEM_PROMPT, LEGACY_DEFAULT_SYSTEM_PROMPT } = require('../electron/promptBuilder.cjs');
+  const upgraded = buildSystemPrompt(LEGACY_DEFAULT_SYSTEM_PROMPT, 'general', 'balanced');
+  assert.ok(upgraded.includes(DEFAULT_SYSTEM_PROMPT));
+  assert.match(upgraded, /Answer the question directly/i);
+  assert.match(upgraded, /Never just recite/i);
+  assert.match(upgraded, /in your own words/i);
+
+  const custom = buildSystemPrompt('My custom persona instruction', 'general', 'balanced');
+  assert.ok(custom.includes('My custom persona instruction'));
+  assert.ok(!custom.includes(DEFAULT_SYSTEM_PROMPT));
+});
+
+test('cliProviders safely validates CLI binary paths and rejects shell injection payloads', async () => {
+  const { resolveCliBinary, checkCliProvider } = require('../electron/cliProviders.cjs');
+  assert.throws(() => resolveCliBinary('claude_code', 'claude; rm -rf /'), /invalid characters/i);
+  assert.throws(() => resolveCliBinary('antigravity', 'agy | cat /etc/passwd'), /invalid characters/i);
+  assert.throws(() => resolveCliBinary('claude_code', 'relative/path/claude'), /absolute path/i);
+
+  const unsupported = await checkCliProvider('unknown_provider', '');
+  assert.equal(unsupported.installed, false);
+  assert.match(unsupported.error, /Unsupported CLI provider/i);
+});
+
+
 

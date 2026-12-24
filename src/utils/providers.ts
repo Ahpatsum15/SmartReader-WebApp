@@ -7,9 +7,12 @@ export interface ProviderMeta {
   id: string;
   name: string;
   requiresKey: boolean;
+  isCliProvider?: boolean;
+  defaultCliCommand?: string;
   keyPlaceholder?: string;
   envHint?: string;
   hasBaseUrl?: boolean;
+  optionalBaseUrl?: boolean;
   defaultBaseUrl?: string;
   defaultModel: string;
   models: ProviderModel[];
@@ -18,7 +21,7 @@ export interface ProviderMeta {
 export const PROVIDERS: Record<string, ProviderMeta> = {
   gemini: {
     id: 'gemini',
-    name: 'Google Gemini',
+    name: 'Google Gemini (API Key)',
     requiresKey: true,
     keyPlaceholder: 'Enter Gemini API Key (AIza...)',
     defaultModel: 'gemini-4-hydrogen',
@@ -35,9 +38,45 @@ export const PROVIDERS: Record<string, ProviderMeta> = {
       { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite' }
     ]
   },
+  antigravity: {
+    id: 'antigravity',
+    name: 'Google Antigravity (Subscription CLI / Proxy)',
+    requiresKey: false,
+    isCliProvider: true,
+    defaultCliCommand: 'agy',
+    hasBaseUrl: true,
+    optionalBaseUrl: true,
+    defaultBaseUrl: '',
+    defaultModel: 'default',
+    models: [
+      { id: 'default', label: 'Antigravity Default (Account Setting)' },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Flash / Hydrogen' },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Pro / Neon' },
+      { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
+      { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' }
+    ]
+  },
+  claude_code: {
+    id: 'claude_code',
+    name: 'Claude Code (Subscription CLI)',
+    requiresKey: false,
+    isCliProvider: true,
+    defaultCliCommand: 'claude',
+    defaultModel: 'default',
+    models: [
+      { id: 'default', label: 'Claude Code Default (Account Setting)' },
+      { id: 'sonnet', label: 'Claude Sonnet (Balanced)' },
+      { id: 'opus', label: 'Claude Opus (Deep Reasoning)' },
+      { id: 'haiku', label: 'Claude Haiku (Fast)' },
+      { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+      { id: 'claude-opus-4-1', label: 'Claude Opus 4.1' }
+    ]
+  },
   openai: {
     id: 'openai',
-    name: 'OpenAI ChatGPT',
+    name: 'OpenAI ChatGPT (API Key)',
     requiresKey: true,
     keyPlaceholder: 'Enter OpenAI API Key (sk-...)',
     defaultModel: 'gpt-4o',
@@ -49,7 +88,7 @@ export const PROVIDERS: Record<string, ProviderMeta> = {
   },
   anthropic: {
     id: 'anthropic',
-    name: 'Anthropic Claude',
+    name: 'Anthropic Claude (API Key)',
     requiresKey: true,
     keyPlaceholder: 'Enter Anthropic API Key (sk-ant-...)',
     defaultModel: 'claude-3-5-sonnet-20241022',

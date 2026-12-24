@@ -1,5 +1,6 @@
 import { verifyEquationLocally, type MathVerificationResult } from './mathEngine';
 import { isElectronEnv } from './platform';
+import { DEFAULT_SYSTEM_PROMPT, LEGACY_DEFAULT_SYSTEM_PROMPT } from './promptBuilder';
 
 const STORAGE_PREFIX = 'smart_reader_v2:';
 
@@ -36,6 +37,7 @@ export interface AppConfig {
     {
       model: string;
       baseUrl?: string;
+      cliPath?: string;
       apiKey?: string;
       hasApiKey?: boolean;
       apiKeySuffix?: string;
@@ -65,10 +67,11 @@ export interface AppConfig {
 }
 
 function normalizeWebProviderConfig(
-  base: { model: string; baseUrl?: string; apiKey?: string },
+  base: { model: string; baseUrl?: string; cliPath?: string; apiKey?: string },
   incoming?: {
     model?: string;
     baseUrl?: string;
+    cliPath?: string;
     apiKey?: string;
     clearApiKey?: boolean;
     credentialSource?: string;
@@ -84,9 +87,12 @@ function normalizeWebProviderConfig(
       nextKey = trimmed;
     }
   }
+  const nextCliPath =
+    incoming?.cliPath !== undefined ? String(incoming.cliPath || '').trim() : base.cliPath || '';
   return {
     model: incoming?.model || base.model,
-    baseUrl: incoming?.baseUrl !== undefined ? incoming.baseUrl : base.baseUrl,
+    baseUrl: incoming?.baseUrl !== undefined ? String(incoming.baseUrl || '').trim() : base.baseUrl,
+    cliPath: nextCliPath,
     apiKey: nextKey,
     hasApiKey: Boolean(nextKey),
     apiKeySuffix: nextKey.length >= 6 ? nextKey.slice(-4) : '',
@@ -97,10 +103,11 @@ function normalizeWebProviderConfig(
 export function defaultAppConfig(): AppConfig {
   return {
     provider: 'gemini',
-    systemPrompt:
-      'You are an expert research assistant helping the user read an academic paper. Be clear, concise, and mathematically accurate. Use LaTeX ($...$ for inline, $$...$$ for display) when explaining equations.',
+    systemPrompt: DEFAULT_SYSTEM_PROMPT,
     providers: {
       gemini: { model: 'gemini-4-hydrogen' },
+      antigravity: { model: 'default', baseUrl: '', cliPath: '' },
+      claude_code: { model: 'default', cliPath: '' },
       ollama: { model: 'llama3.2-vision', baseUrl: 'http://localhost:11434/v1' },
       custom: { model: 'default', baseUrl: 'http://localhost:8000/v1' }
     },
@@ -111,7 +118,16 @@ export function defaultAppConfig(): AppConfig {
       documentRetentionDays: 0,
       conversationRetentionDays: 0,
       localIndexing: true,
-      providerPermissions: { gemini: true, ollama: true, custom: true, zoteroWeb: true }
+      providerPermissions: {
+        gemini: true,
+        antigravity: true,
+        claude_code: true,
+        openai: true,
+        anthropic: true,
+        ollama: true,
+        custom: true,
+        zoteroWeb: true
+      }
     },
     obsidian: { vaultPath: '', subfolder: 'Smart Reader Notes' },
     zotero: { dir: '', userId: '' }
@@ -137,9 +153,13 @@ export const bridge = {
       const base = def.providers[pid] || { model: 'default' };
       providers[pid] = normalizeWebProviderConfig(base, saved.providers?.[pid]);
     }
+    const rawPrompt = typeof saved.systemPrompt === 'string' ? saved.systemPrompt.trim() : '';
+    const upgradedSystemPrompt =
+      !rawPrompt || rawPrompt === LEGACY_DEFAULT_SYSTEM_PROMPT ? DEFAULT_SYSTEM_PROMPT : rawPrompt;
     return {
       ...def,
       ...saved,
+      systemPrompt: upgradedSystemPrompt,
       providers,
       privacy: {
         ...def.privacy,
@@ -304,6 +324,30 @@ export const bridge = {
     return verifyEquationLocally(expr, substitutions);
   },
 
+  async checkCliProvider(
+    provider: string,
+    cliPath = ''
+  ): Promise<{ installed: boolean; binaryPath: string | null; version: string; error: string }> {
+    const el = getElectron();
+    if (el?.checkCliProvider) {
+      return el.checkCliProvider({ provider, cliPath });
+    }
+    try {
+      const res = await fetch('/api/ai/check-cli', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, cliPath })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { installed: false, binaryPath: null, version: '', error: data?.error || 'Check failed' };
+      }
+      return data;
+    } catch (err: any) {
+      return { installed: false, binaryPath: null, version: '', error: err?.message || 'Check failed' };
+    }
+  },
+
   async askAI(
     payload: any
   ): Promise<{
@@ -328,6 +372,7 @@ export const bridge = {
         provider,
         model: pCfg.model,
         baseUrl: pCfg.baseUrl,
+        cliPath: pCfg.cliPath,
         apiKey: (pCfg.apiKey || '').trim(),
         providers: cfg.providers,
         systemPrompt: cfg.systemPrompt,
@@ -357,6 +402,7 @@ export const bridge = {
         provider,
         model: pCfg.model,
         baseUrl: pCfg.baseUrl,
+        cliPath: pCfg.cliPath,
         apiKey: (pCfg.apiKey || '').trim(),
         providers: cfg.providers,
         privacy: cfg.privacy

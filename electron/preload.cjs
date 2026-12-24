@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('smartReader', {
 
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
+  checkCliProvider: (args) => ipcRenderer.invoke('ai:checkCli', args),
   askAI: (payload) => ipcRenderer.invoke('ai:ask', payload),
   verifyPaperWithAI: (payload) => ipcRenderer.invoke('ai:verifyPaper', payload),
   verifyDoi: (doi) => ipcRenderer.invoke('crossref:verify', doi),

@@ -14,6 +14,10 @@ export function getFullPaperCharBudget(provider?: string): number {
   switch ((provider || 'gemini').toLowerCase()) {
     case 'gemini':
       return 280000;
+    case 'antigravity':
+      return 220000;
+    case 'claude_code':
+      return 180000;
     case 'anthropic':
     case 'openai':
     case 'openrouter':

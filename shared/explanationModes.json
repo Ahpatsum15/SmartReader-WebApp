@@ -21,8 +21,8 @@
       "id": "general",
       "label": "Default / Auto",
       "shortLabel": "Auto",
-      "defaultPrompt": "Answer my question or explain this selection clearly.",
-      "instruction": "MODE: General Scientific Assistant. Answer the user's request directly using the paper context and selection."
+      "defaultPrompt": "Answer my question or explain this selection clearly in your own words.",
+      "instruction": "MODE: Direct Scientific Explanation. Answer the user's question straight away from the very first sentence in clear, natural prose. Never just recite, copy, or lightly paraphrase the paper's wording—explain the underlying idea in another way (intuition, mechanism, and 'why it works'), using a brief concrete example or analogy whenever the paper's phrasing is dense."
     },
     {
       "id": "simple",
