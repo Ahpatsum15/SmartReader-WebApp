@@ -110,10 +110,10 @@ function sanitizeCliEnv(provider) {
   return env;
 }
 
-function spawnCliOnce(binaryPath, args, { stdinText = '', env, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function spawnCliOnce(binaryPath, args, { stdinText = '', env, cwd = os.tmpdir(), timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(binaryPath, args, {
-      cwd: os.tmpdir(),
+      cwd,
       env,
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe']
@@ -238,8 +238,7 @@ function cleanModelFlag(model) {
   return m;
 }
 
-const ANTIGRAVITY_STDIN_PROMPT =
-  'Follow the system instructions and answer the user request provided on stdin using the full paper context.';
+const MAX_ANTIGRAVITY_INLINE_BYTES = process.platform === 'win32' ? 22000 : 100000;
 
 function buildClaudeCodeArgs({ safeSystemPrompt = '', safeModel = '', minimal = false } = {}) {
   const args = ['--output-format', 'text'];
@@ -252,12 +251,17 @@ function buildClaudeCodeArgs({ safeSystemPrompt = '', safeModel = '', minimal = 
   return args;
 }
 
-function buildAntigravityArgs({ safeModel = '', includeOutputFormat = true, includeDisableSlash = true } = {}) {
+function buildAntigravityArgs({
+  promptText = '',
+  safeModel = '',
+  includeOutputFormat = true,
+  includeDisableSlash = true
+} = {}) {
   const args = [];
   if (includeOutputFormat) args.push('--output-format', 'text');
   if (includeDisableSlash) args.push('--disable-slash-commands');
   if (safeModel) args.push('--model', safeModel);
-  args.push(`-p=${ANTIGRAVITY_STDIN_PROMPT}`);
+  args.push(`-p=${promptText}`);
   return args;
 }
 
@@ -304,54 +308,91 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
   }
 
   const safeModel = cleanModelFlag(model);
-  const stdinText = buildConversationTranscript({
+  const safeSystemPrompt = String(systemPrompt || '').slice(0, 16000);
+  const fullPrompt = buildConversationTranscript({
     history,
     current,
     buildUserText,
-    includeSystemPrompt: String(systemPrompt || '').slice(0, 16000)
+    includeSystemPrompt: safeSystemPrompt
   });
   const env = sanitizeCliEnv('antigravity');
 
   const isFlagError = (stderr) =>
     /unknown option|unrecognized option|invalid option|unknown flag|flag provided but not defined/i.test(stderr);
 
-  const fullArgs = buildAntigravityArgs({
-    safeModel,
-    includeOutputFormat: true,
-    includeDisableSlash: true
-  });
+  const requestTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-reader-agy-'));
+  try {
+    try {
+      fs.chmodSync(requestTempDir, 0o700);
+    } catch {}
 
-  let result = await spawnCliOnce(binaryPath, fullArgs, { stdinText, env });
-
-  // Fallback 1: drop --disable-slash-commands / --model if installed agy version doesn't accept them
-  if (result.code !== 0 && isFlagError(result.stderr)) {
-    const fallbackArgs = buildAntigravityArgs({
-      safeModel: '',
-      includeOutputFormat: true,
-      includeDisableSlash: false
-    });
-    result = await spawnCliOnce(binaryPath, fallbackArgs, { stdinText, env });
-  }
-
-  // Fallback 2: minimal -p=... only
-  if (result.code !== 0 && isFlagError(result.stderr)) {
-    const minimalArgs = buildAntigravityArgs({
-      safeModel: '',
-      includeOutputFormat: false,
-      includeDisableSlash: false
-    });
-    result = await spawnCliOnce(binaryPath, minimalArgs, { stdinText, env });
-  }
-
-  if (result.code !== 0) {
-    const detail = result.stderr || result.stdout || `exit code ${result.code}`;
-    if (/login|auth|unauthorized|credential|sign in/i.test(detail)) {
-      throw new Error(`Google Antigravity CLI is not signed in. Open Antigravity or sign in via 'agy' and retry. (${detail})`);
+    let inlinePrompt = fullPrompt;
+    if (Buffer.byteLength(fullPrompt, 'utf8') > MAX_ANTIGRAVITY_INLINE_BYTES) {
+      // Paper exceeds OS single-argument length limit: store full paper in isolated per-request file
+      // and pass a compact inline prompt referencing ./paper_context.txt
+      const contextFile = path.join(requestTempDir, 'paper_context.txt');
+      fs.writeFileSync(contextFile, fullPrompt, { encoding: 'utf8', mode: 0o600 });
+      const compactCurrent = {
+        ...current,
+        fullPaperContext: undefined
+      };
+      const compactTranscript = buildConversationTranscript({
+        history: Array.isArray(history) ? history.slice(-4) : [],
+        current: compactCurrent,
+        buildUserText,
+        includeSystemPrompt: safeSystemPrompt
+      });
+      inlinePrompt = `${compactTranscript}\n\n[Note: The complete full-paper context and conversation details are saved in ./paper_context.txt in the current working directory. Read ./paper_context.txt first so your answer uses the entire paper.]`;
+      if (Buffer.byteLength(inlinePrompt, 'utf8') > MAX_ANTIGRAVITY_INLINE_BYTES) {
+        inlinePrompt = inlinePrompt.slice(0, Math.floor(MAX_ANTIGRAVITY_INLINE_BYTES * 0.85));
+      }
     }
-    throw new Error(`Google Antigravity CLI failed: ${detail}`);
-  }
 
-  return result.stdout || 'No response returned from Google Antigravity CLI.';
+    const fullArgs = buildAntigravityArgs({
+      promptText: inlinePrompt,
+      safeModel,
+      includeOutputFormat: true,
+      includeDisableSlash: true
+    });
+
+    let result = await spawnCliOnce(binaryPath, fullArgs, { env, cwd: requestTempDir });
+
+    // Fallback 1: drop --disable-slash-commands / --model if installed agy version doesn't accept them
+    if (result.code !== 0 && isFlagError(result.stderr)) {
+      const fallbackArgs = buildAntigravityArgs({
+        promptText: inlinePrompt,
+        safeModel: '',
+        includeOutputFormat: true,
+        includeDisableSlash: false
+      });
+      result = await spawnCliOnce(binaryPath, fallbackArgs, { env, cwd: requestTempDir });
+    }
+
+    // Fallback 2: minimal -p=... only
+    if (result.code !== 0 && isFlagError(result.stderr)) {
+      const minimalArgs = buildAntigravityArgs({
+        promptText: inlinePrompt,
+        safeModel: '',
+        includeOutputFormat: false,
+        includeDisableSlash: false
+      });
+      result = await spawnCliOnce(binaryPath, minimalArgs, { env, cwd: requestTempDir });
+    }
+
+    if (result.code !== 0) {
+      const detail = result.stderr || result.stdout || `exit code ${result.code}`;
+      if (/login|auth|unauthorized|credential|sign in/i.test(detail)) {
+        throw new Error(`Google Antigravity CLI is not signed in. Open Antigravity or sign in via 'agy' and retry. (${detail})`);
+      }
+      throw new Error(`Google Antigravity CLI failed: ${detail}`);
+    }
+
+    return result.stdout || 'No response returned from Google Antigravity CLI.';
+  } finally {
+    try {
+      fs.rmSync(requestTempDir, { recursive: true, force: true });
+    } catch {}
+  }
 }
 
 module.exports = {

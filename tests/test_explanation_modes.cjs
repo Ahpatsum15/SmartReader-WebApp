@@ -211,10 +211,16 @@ test('cliProviders safely validates CLI binary paths and rejects shell injection
   assert.equal(unsupported.installed, false);
   assert.match(unsupported.error, /Unsupported CLI provider/i);
 
-  const agyArgs = buildAntigravityArgs({ safeModel: 'gemini-4-hydrogen' });
+  const agyArgs = buildAntigravityArgs({
+    promptText: 'Explain Theorem 1 using the paper context.',
+    safeModel: 'gemini-4-hydrogen'
+  });
   assert.equal(agyArgs[0], '--output-format');
   assert.equal(agyArgs[1], 'text');
-  assert.ok(agyArgs[agyArgs.length - 1].startsWith('-p='), 'Antigravity -p must come last with attached prompt');
+  assert.equal(
+    agyArgs[agyArgs.length - 1],
+    '-p=Explain Theorem 1 using the paper context.'
+  );
 
   const claudeArgs = buildClaudeCodeArgs({ safeSystemPrompt: 'Be direct', safeModel: 'sonnet' });
   assert.equal(claudeArgs[0], '--output-format');
