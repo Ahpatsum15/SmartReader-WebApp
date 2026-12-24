@@ -213,10 +213,12 @@ test('cliProviders safely validates CLI binary paths and rejects shell injection
 
   const agyArgs = buildAntigravityArgs({
     promptText: 'Explain Theorem 1 using the paper context.',
-    safeModel: 'gemini-4-hydrogen'
+    safeModel: 'gemini-4-hydrogen',
+    addDir: '/tmp/smart-reader-test'
   });
   assert.equal(agyArgs[0], '--output-format');
   assert.equal(agyArgs[1], 'text');
+  assert.ok(agyArgs.includes('--add-dir'));
   assert.equal(
     agyArgs[agyArgs.length - 1],
     '-p=Explain Theorem 1 using the paper context.'
@@ -225,6 +227,16 @@ test('cliProviders safely validates CLI binary paths and rejects shell injection
   const claudeArgs = buildClaudeCodeArgs({ safeSystemPrompt: 'Be direct', safeModel: 'sonnet' });
   assert.equal(claudeArgs[0], '--output-format');
   assert.equal(claudeArgs[claudeArgs.length - 1], '-p');
+  assert.equal(claudeArgs[claudeArgs.indexOf('--tools') + 1], '');
+
+  const claudeImgArgs = buildClaudeCodeArgs({
+    safeSystemPrompt: 'Be direct',
+    safeModel: 'sonnet',
+    allowImageRead: true,
+    addDir: '/tmp/smart-reader-test'
+  });
+  assert.equal(claudeImgArgs[claudeImgArgs.indexOf('--tools') + 1], 'Read');
+  assert.ok(claudeImgArgs.includes('--add-dir'));
 });
 
 

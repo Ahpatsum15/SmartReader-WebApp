@@ -556,11 +556,20 @@ async function startServer() {
             return res.status(403).json({ ok: false, error: 'Antigravity Proxy URL targets a restricted internal address.' });
           }
           const messages: any[] = [{ role: 'system', content: systemPrompt }];
-          for (const msg of history) {
+          const toProxyContent = (msg: any, isCurrent = false) => {
             const txt = msg.role === 'assistant' ? msg.text || '' : buildUserText(msg);
-            messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: txt });
+            if (msg.imageBase64 && (msg.role === 'user' || isCurrent)) {
+              return [
+                { type: 'text', text: txt },
+                { type: 'image_url', image_url: { url: msg.imageBase64 } }
+              ];
+            }
+            return txt;
+          };
+          for (const msg of history) {
+            messages.push({ role: msg.role === 'assistant' ? 'assistant' : 'user', content: toProxyContent(msg) });
           }
-          messages.push({ role: 'user', content: buildUserText(enrichedPayload) });
+          messages.push({ role: 'user', content: toProxyContent(enrichedPayload, true) });
           const proxyModel = model && model !== 'default' ? model : 'gemini-4-hydrogen';
           const upstream = await fetch(`${proxyBaseUrl}/chat/completions`, {
             method: 'POST',

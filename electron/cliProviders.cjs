@@ -200,7 +200,46 @@ async function checkCliProvider(provider, customCliPath = '') {
   }
 }
 
-function buildConversationTranscript({ history = [], current, buildUserText, includeSystemPrompt = '' }) {
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+function writeAttachedImagesToDir(requestTempDir, current) {
+  const rawImages = [];
+  if (current?.imageBase64 && typeof current.imageBase64 === 'string') {
+    rawImages.push(current.imageBase64);
+  }
+  if (Array.isArray(current?.extraImages)) {
+    for (const img of current.extraImages) {
+      if (typeof img === 'string' && img) rawImages.push(img);
+    }
+  }
+  const savedPaths = [];
+  for (let i = 0; i < rawImages.length; i++) {
+    const raw = rawImages[i].trim();
+    const match = raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+    const ext = match
+      ? match[1].toLowerCase() === 'jpeg'
+        ? 'jpg'
+        : match[1].toLowerCase()
+      : 'png';
+    const b64 = match ? match[2].replace(/\s+/g, '') : raw.replace(/^data:image\/\w+;base64,/, '').replace(/\s+/g, '');
+    if (!b64) continue;
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
+    const fileName = i === 0 ? `snip.${ext}` : `snip_${i + 1}.${ext}`;
+    const fullPath = path.join(requestTempDir, fileName);
+    fs.writeFileSync(fullPath, buf, { mode: 0o600 });
+    savedPaths.push({ fileName, fullPath });
+  }
+  return savedPaths;
+}
+
+function buildConversationTranscript({
+  history = [],
+  current,
+  buildUserText,
+  includeSystemPrompt = '',
+  attachedImages = []
+}) {
   const sections = [];
   if (includeSystemPrompt) {
     sections.push(`<system_instructions>\n${includeSystemPrompt}\n</system_instructions>`);
@@ -220,9 +259,12 @@ function buildConversationTranscript({ history = [], current, buildUserText, inc
   }
   const currentText = buildUserText(current);
   sections.push(currentText);
-  if (current?.imageBase64) {
+  if (attachedImages.length > 0) {
+    const fileLines = attachedImages
+      .map((img) => `- ./${img.fileName} (path: ${img.fullPath})`)
+      .join('\n');
     sections.push(
-      '[Note: An area-snip screenshot was attached in the reader, but text-only CLI mode cannot inspect raw image pixels directly. Rely on the extracted paper text, captions, and surrounding context above, and let the user know if visual inspection of the snip is needed.]'
+      `ATTACHED AREA-SNIP IMAGE(S) FROM THE PAPER:\n${fileLines}\nInspect the image file(s) visually before answering the user's request.`
     );
   }
   const combined = sections.join('\n\n');
@@ -240,10 +282,19 @@ function cleanModelFlag(model) {
 
 const MAX_ANTIGRAVITY_INLINE_BYTES = process.platform === 'win32' ? 22000 : 100000;
 
-function buildClaudeCodeArgs({ safeSystemPrompt = '', safeModel = '', minimal = false } = {}) {
+function buildClaudeCodeArgs({
+  safeSystemPrompt = '',
+  safeModel = '',
+  minimal = false,
+  allowImageRead = false,
+  addDir = ''
+} = {}) {
   const args = ['--output-format', 'text'];
   if (!minimal) {
-    args.push('--tools', '', '--no-session-persistence');
+    args.push('--tools', allowImageRead ? 'Read' : '', '--no-session-persistence');
+    if (allowImageRead && addDir) {
+      args.push('--add-dir', addDir);
+    }
   }
   if (safeSystemPrompt) args.push('--system-prompt', safeSystemPrompt);
   if (safeModel) args.push('--model', safeModel);
@@ -254,12 +305,14 @@ function buildClaudeCodeArgs({ safeSystemPrompt = '', safeModel = '', minimal = 
 function buildAntigravityArgs({
   promptText = '',
   safeModel = '',
+  addDir = '',
   includeOutputFormat = true,
   includeDisableSlash = true
 } = {}) {
   const args = [];
   if (includeOutputFormat) args.push('--output-format', 'text');
   if (includeDisableSlash) args.push('--disable-slash-commands');
+  if (addDir) args.push('--add-dir', addDir);
   if (safeModel) args.push('--model', safeModel);
   args.push(`-p=${promptText}`);
   return args;
@@ -275,28 +328,53 @@ async function runClaudeCodeCli({ model = '', cliPath = '', systemPrompt = '', h
 
   const safeModel = cleanModelFlag(model);
   const safeSystemPrompt = String(systemPrompt || '').slice(0, 16000);
-  const stdinText = buildConversationTranscript({ history, current, buildUserText });
   const env = sanitizeCliEnv('claude_code');
 
-  const fullArgs = buildClaudeCodeArgs({ safeSystemPrompt, safeModel, minimal: false });
+  const requestTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-reader-claude-'));
+  try {
+    try {
+      fs.chmodSync(requestTempDir, 0o700);
+    } catch {}
 
-  let result = await spawnCliOnce(binaryPath, fullArgs, { stdinText, env });
+    const attachedImages = writeAttachedImagesToDir(requestTempDir, current);
+    const allowImageRead = attachedImages.length > 0;
+    const stdinText = buildConversationTranscript({
+      history,
+      current,
+      buildUserText,
+      attachedImages
+    });
 
-  // Retry with minimal flags if an older Claude Code CLI version rejects --tools or --no-session-persistence
-  if (result.code !== 0 && /unknown option|unrecognized option|invalid option|unknown flag/i.test(result.stderr)) {
-    const fallbackArgs = buildClaudeCodeArgs({ safeSystemPrompt, safeModel, minimal: true });
-    result = await spawnCliOnce(binaryPath, fallbackArgs, { stdinText, env });
-  }
+    const fullArgs = buildClaudeCodeArgs({
+      safeSystemPrompt,
+      safeModel,
+      minimal: false,
+      allowImageRead,
+      addDir: allowImageRead ? requestTempDir : ''
+    });
 
-  if (result.code !== 0) {
-    const detail = result.stderr || result.stdout || `exit code ${result.code}`;
-    if (/login|auth|unauthorized|credential|api key/i.test(detail)) {
-      throw new Error(`Claude Code CLI is not signed in. Run 'claude auth login' in your terminal and retry. (${detail})`);
+    let result = await spawnCliOnce(binaryPath, fullArgs, { stdinText, env, cwd: requestTempDir });
+
+    // Retry with minimal flags if an older Claude Code CLI version rejects --tools, --add-dir, or --no-session-persistence
+    if (result.code !== 0 && /unknown option|unrecognized option|invalid option|unknown flag/i.test(result.stderr)) {
+      const fallbackArgs = buildClaudeCodeArgs({ safeSystemPrompt, safeModel, minimal: true });
+      result = await spawnCliOnce(binaryPath, fallbackArgs, { stdinText, env, cwd: requestTempDir });
     }
-    throw new Error(`Claude Code CLI failed: ${detail}`);
-  }
 
-  return result.stdout || 'No response returned from Claude Code CLI.';
+    if (result.code !== 0) {
+      const detail = result.stderr || result.stdout || `exit code ${result.code}`;
+      if (/login|auth|unauthorized|credential|api key/i.test(detail)) {
+        throw new Error(`Claude Code CLI is not signed in. Run 'claude auth login' in your terminal and retry. (${detail})`);
+      }
+      throw new Error(`Claude Code CLI failed: ${detail}`);
+    }
+
+    return result.stdout || 'No response returned from Claude Code CLI.';
+  } finally {
+    try {
+      fs.rmSync(requestTempDir, { recursive: true, force: true });
+    } catch {}
+  }
 }
 
 async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', history = [], current, buildUserText }) {
@@ -309,12 +387,6 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
 
   const safeModel = cleanModelFlag(model);
   const safeSystemPrompt = String(systemPrompt || '').slice(0, 16000);
-  const fullPrompt = buildConversationTranscript({
-    history,
-    current,
-    buildUserText,
-    includeSystemPrompt: safeSystemPrompt
-  });
   const env = sanitizeCliEnv('antigravity');
 
   const isFlagError = (stderr) =>
@@ -326,12 +398,23 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
       fs.chmodSync(requestTempDir, 0o700);
     } catch {}
 
+    const attachedImages = writeAttachedImagesToDir(requestTempDir, current);
+    const fullPrompt = buildConversationTranscript({
+      history,
+      current,
+      buildUserText,
+      includeSystemPrompt: safeSystemPrompt,
+      attachedImages
+    });
+
     let inlinePrompt = fullPrompt;
+    let hasContextFile = false;
     if (Buffer.byteLength(fullPrompt, 'utf8') > MAX_ANTIGRAVITY_INLINE_BYTES) {
       // Paper exceeds OS single-argument length limit: store full paper in isolated per-request file
       // and pass a compact inline prompt referencing ./paper_context.txt
       const contextFile = path.join(requestTempDir, 'paper_context.txt');
       fs.writeFileSync(contextFile, fullPrompt, { encoding: 'utf8', mode: 0o600 });
+      hasContextFile = true;
       const compactCurrent = {
         ...current,
         fullPaperContext: undefined
@@ -340,7 +423,8 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
         history: Array.isArray(history) ? history.slice(-4) : [],
         current: compactCurrent,
         buildUserText,
-        includeSystemPrompt: safeSystemPrompt
+        includeSystemPrompt: safeSystemPrompt,
+        attachedImages
       });
       inlinePrompt = `${compactTranscript}\n\n[Note: The complete full-paper context and conversation details are saved in ./paper_context.txt in the current working directory. Read ./paper_context.txt first so your answer uses the entire paper.]`;
       if (Buffer.byteLength(inlinePrompt, 'utf8') > MAX_ANTIGRAVITY_INLINE_BYTES) {
@@ -348,20 +432,23 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
       }
     }
 
+    const needsDirAccess = attachedImages.length > 0 || hasContextFile;
     const fullArgs = buildAntigravityArgs({
       promptText: inlinePrompt,
       safeModel,
+      addDir: needsDirAccess ? requestTempDir : '',
       includeOutputFormat: true,
       includeDisableSlash: true
     });
 
     let result = await spawnCliOnce(binaryPath, fullArgs, { env, cwd: requestTempDir });
 
-    // Fallback 1: drop --disable-slash-commands / --model if installed agy version doesn't accept them
+    // Fallback 1: drop --add-dir / --disable-slash-commands / --model if installed agy version doesn't accept them
     if (result.code !== 0 && isFlagError(result.stderr)) {
       const fallbackArgs = buildAntigravityArgs({
         promptText: inlinePrompt,
         safeModel: '',
+        addDir: '',
         includeOutputFormat: true,
         includeDisableSlash: false
       });
@@ -373,6 +460,7 @@ async function runAntigravityCli({ model = '', cliPath = '', systemPrompt = '', 
       const minimalArgs = buildAntigravityArgs({
         promptText: inlinePrompt,
         safeModel: '',
+        addDir: '',
         includeOutputFormat: false,
         includeDisableSlash: false
       });
